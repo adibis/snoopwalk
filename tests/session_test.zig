@@ -107,16 +107,40 @@ test "a snoop that reaches a write back first takes its data" {
     try expectEqual(.exclusive, s.sim.l1s[1].state(s.sim.l1s[1].find(0x0).?));
 }
 
+test "MSI has no Exclusive: a load then a store needs an upgrade" {
+    try expectEqual(1, try count("protocol msi\ncpus 1\ncpu0 load 0x100\ncpu0 store 0x100 1", .accepted) - 1);
+    try expectEqual(0, try count("protocol mesi\ncpus 1\ncpu0 load 0x100\ncpu0 store 0x100 1", .accepted) - 1);
+}
+
+test "MOESI shares a dirty line without writing it back" {
+    const s = try done("protocol moesi\ncpu0 store 0x100 9\ncpu1 wait 40\ncpu1 load 0x100");
+    defer std.testing.allocator.destroy(s);
+    try expectEqual(.owned, s.sim.l1s[0].state(s.sim.l1s[0].find(0x100).?));
+    try expectEqual(.shared, s.sim.l1s[1].state(s.sim.l1s[1].find(0x100).?));
+    try expectEqual(1, s.sim.totals.forwards);
+    try expect(!s.sim.llc.state(s.sim.llc.find(0x100).?).dirty);
+}
+
+test "MESIF answers a read from a neighbour when the LLC has dropped the line" {
+    const program = "cpus 3\nl1 256 ways 2\nllc 1K ways 1\ninclusive off\ncpu0 load 0x0\ncpu1 wait 40\ncpu1 load 0x0\ncpu2 wait 80\ncpu2 load 0x400\ncpu2 load 0x0";
+    const mesi = try done(program);
+    defer std.testing.allocator.destroy(mesi);
+    const mesif = try done("protocol mesif\n" ++ program);
+    defer std.testing.allocator.destroy(mesif);
+    try expectEqual(mesi.sim.totals.memory_reads - 1, mesif.sim.totals.memory_reads);
+    try expectEqual(.forward, mesif.sim.l1s[2].state(mesif.sim.l1s[2].find(0x0).?));
+}
+
 test "every load returns the latest store, whatever the masters do" {
     var prng = std.Random.DefaultPrng.init(1);
     const r = prng.random();
     var text: [8192]u8 = undefined;
-    for (0..300) |_| {
+    for (0..600) |_| {
         var w = std.Io.Writer.fixed(&text);
         const cpus = r.intRangeAtMost(u32, 1, 4);
         const dmas = r.intRangeAtMost(u32, 0, 2);
         const line: u32 = @as(u32, 16) << r.intRangeAtMost(u5, 0, 2);
-        try w.print("cpus {d}\ndmas {d}\nline {d}\n", .{ cpus, dmas, line });
+        try w.print("protocol {s}\ncpus {d}\ndmas {d}\nline {d}\n", .{ ([_][]const u8{ "msi", "mesi", "moesi", "mesif" })[r.intRangeLessThan(usize, 0, 4)], cpus, dmas, line });
         try w.print("l1 {d} ways {d} {s}\n", .{ line * 4, @as(u32, 1) << r.intRangeAtMost(u5, 0, 2), ([_][]const u8{ "lru", "fifo", "plru" })[r.intRangeLessThan(usize, 0, 3)] });
         try w.print("llc {d} ways {d}\n", .{ line * 8, @as(u32, 1) << r.intRangeAtMost(u5, 0, 2) });
         try w.print("filter {s}\ninclusive {s}\ndma_writes {s}\n", .{ if (r.boolean()) "on" else "off", if (r.boolean()) "on" else "off", if (r.boolean()) "llc" else "memory" });

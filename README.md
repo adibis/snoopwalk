@@ -6,7 +6,8 @@ protocol that keeps their copies in step, and the address translation in
 front of it. It is the companion to [chipdv.io](https://chipdv.io).
 
 Its first stage, caches and coherence, is in place: up to four CPUs with
-MESI L1s and up to seven DMA engines, sharing an LLC with a snoop filter.
+L1s running MSI, MESI, MOESI or MESIF and up to seven DMA engines, sharing
+an LLC with a snoop filter.
 [docs/design.md](docs/design.md) says what it models, what comes next, and
 what it leaves out.
 

@@ -7,16 +7,40 @@
 
 pub const max_notes = 48;
 
-pub const Mesi = enum(u8) {
+/// The state of an L1's copy of a line. MESI uses the first four; MOESI adds
+/// Owned and MESIF adds Forward.
+pub const LineState = enum(u8) {
     invalid,
     shared,
     exclusive,
     modified,
+    /// Dirty, and possibly shared: the one copy that answers for the line
+    /// and must write it back.
+    owned,
+    /// Clean and shared: the one copy that answers reads with its data.
+    forward,
 
-    pub fn valid(s: Mesi) bool {
+    pub fn valid(s: LineState) bool {
         return s != .invalid;
     }
+
+    /// Newer than the LLC and memory, so it must be written back.
+    pub fn dirty(s: LineState) bool {
+        return s == .modified or s == .owned;
+    }
+
+    /// The copy the snoop filter sends a read to.
+    pub fn answers(s: LineState) bool {
+        return s != .invalid and s != .shared;
+    }
+
+    /// Allows a store without asking anyone.
+    pub fn writable(s: LineState) bool {
+        return s == .modified or s == .exclusive;
+    }
 };
+
+pub const Protocol = enum { msi, mesi, moesi, mesif };
 
 /// What an L1 or a DMA engine asks the LLC for.
 pub const Request = enum {
@@ -91,13 +115,16 @@ pub const Note = struct {
     addr: u32 = 0,
     set: ?u32 = null,
     way: ?u32 = null,
-    from: ?Mesi = null,
-    to: ?Mesi = null,
+    from: ?LineState = null,
+    to: ?LineState = null,
     request: ?Request = null,
     snoop: ?Snoop = null,
     found: ?Found = null,
     /// Data moved with the message, or the line was dirty.
     dirty: bool = false,
+    /// A snoop's data went straight to the requester, the LLC's copy left
+    /// as it was.
+    forwarded: bool = false,
     value: ?u32 = null,
     /// A load whose value is not that of the latest store: a model bug.
     wrong: bool = false,

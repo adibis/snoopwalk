@@ -92,5 +92,37 @@
         ]
       }
     ]
+  },
+  {
+    "name": "Protocols",
+    "examples": [
+      {
+        "file": "msi",
+        "title": "MSI: no Exclusive",
+        "summary": "One CPU loads three lines, then stores to each.",
+        "watch": "Under MSI a line that only one L1 holds is still Shared, so every store after a load needs an upgrade: a trip to the LLC and back, though no other L1 has a copy to invalidate. Compare the ends-at tick with the suggestion.",
+        "try": [
+          { "say": "Use MESI. Each load gets the line Exclusive, and each store hits with no message: three upgrades gone.", "lines": { "protocol msi": "protocol mesi" } }
+        ]
+      },
+      {
+        "file": "moesi",
+        "title": "MOESI: sharing a dirty line",
+        "summary": "cpu0 writes a line, then two other CPUs read it.",
+        "watch": "cpu1's read finds cpu0's copy Modified. Under MOESI it becomes Owned: still dirty, now shared, and cpu0 hands the 5 to cpu1 itself. The LLC's copy stays clean and out of date (The line tab), and cpu0 answers cpu2 too. Here the shared LLC would soak up a write back anyway; without one, Owned spares a write to memory.",
+        "try": [
+          { "say": "Use MESI. cpu0's copy drops to Shared, and its 5 goes to the LLC, which turns dirty and answers cpu2 itself.", "lines": { "protocol moesi": "protocol mesi" } }
+        ]
+      },
+      {
+        "file": "mesif",
+        "title": "MESIF: a neighbour answers",
+        "summary": "Three CPUs read one line, which the small LLC drops in between.",
+        "watch": "Under MESIF the newest reader holds the line Forward, and the filter sends the next read to it. When cpu2 asks for 0x0, the LLC no longer has it, but cpu1's Forward copy does, so no memory read is needed.",
+        "try": [
+          { "say": "Use MESI. Shared copies never answer, so cpu2's load goes to memory: one more memory read, and it ends later.", "lines": { "protocol mesif": "protocol mesi" } }
+        ]
+      }
+    ]
   }
 ]

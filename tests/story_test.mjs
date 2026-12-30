@@ -34,6 +34,9 @@ const CLAIMS = {
   writeback: [(s) => results(s)["write backs too late"] === 1, (s) => results(s)["write backs too late"] === 0 && results(s).snoops === 0],
   "dma-read": [(s) => kinds(s, "snoop").every((n) => n.from === "modified" && n.to === "modified") && kinds(s, "snoop").length === 2, (s) => kinds(s, "snoop").every((n) => n.from === "exclusive") && kinds(s, "snoop").length === 2],
   "dma-write": [(s) => kinds(s, "llc_miss").some((n) => n.master === 1 && n.addr === 0x3000), (s) => !kinds(s, "llc_miss").some((n) => n.master === 1 && n.addr === 0x3000)],
+  msi: [(s) => results(s).upgrades === 3 && results(s)["L1 hits"] === 0, (s) => results(s).upgrades === 0 && results(s)["L1 hits"] === 3],
+  moesi: [(s) => results(s)["snoops that sent data straight to the requester"] === 2 && kinds(s, "snoop").some((n) => n.from === "modified" && n.to === "owned"), (s) => results(s)["snoops that sent data straight to the requester"] === 0 && kinds(s, "snoop").some((n) => n.from === "modified" && n.to === "shared")],
+  mesif: [(s) => results(s)["memory reads"] === 2 && kinds(s, "fill").some((n) => n.master === 2 && n.to === "forward"), (s) => results(s)["memory reads"] === 3],
   inclusion: [(s) => results(s)["back-invalidations"] === 2 && lastLookup(s, 0) === "l1_miss", (s) => results(s)["back-invalidations"] === 0 && lastLookup(s, 0) === "l1_hit"],
 };
 

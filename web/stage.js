@@ -6,7 +6,7 @@
 // through, in order, and leaves one block solid.
 
 import { pressable, svg } from "./elements.js";
-import { hex, holders, LETTERS, list, plural, value } from "./words.js";
+import { hex, holders, LETTERS, list, plural, PROTOCOLS, value } from "./words.js";
 
 const WIDTH = 1416;
 const STAGE_MS = 200;
@@ -121,7 +121,7 @@ export class Stage {
     });
     const owners = state.masters.filter((m) => m.owns !== null).map((m) => `${m.name}'s request holds ${hex(m.owns)}`);
     const waiting = state.masters.filter((m) => m.blocked === "line").map((m) => `${m.name} waits`);
-    parts.push(box("bus", "path", BUS, "Interconnect", "Interconnect", text(BUS.x + 150, BUS.y + 19, [...owners, ...waiting].join(", ") || "no request at the LLC", "sw-value")));
+    parts.push(box("bus", "path", BUS, "Interconnect", "Interconnect", text(BUS.x + BUS.w - 10, BUS.y + 19, PROTOCOLS[c.protocol], "sw-rest", "end"), text(BUS.x + 150, BUS.y + 19, [...owners, ...waiting].join(", ") || "no request at the LLC", "sw-value")));
     parts.push(arrow("bl", `M${LLC.x + LLC.w / 2} ${BUS.y + BUS.h + 4}V${LLC.y - 4}`));
     parts.push(arrow("lm", `M${LLC.x + LLC.w + 4} ${MEMORY.y + MEMORY.h / 2}H${MEMORY.x - 4}`));
     const sharers = focus === null ? null : holders(state.focus.sharers, c.cpus);

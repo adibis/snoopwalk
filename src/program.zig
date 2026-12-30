@@ -86,6 +86,8 @@ pub const Program = struct {
                 target.policy = std.meta.stringToEnum(replacement.Policy, policy) orelse return "the replacement policy is lru, fifo or plru";
                 _ = words.next();
             }
+        } else if (eql(word, "protocol")) {
+            c.protocol = std.meta.stringToEnum(system.Protocol, words.next() orelse "") orelse return "the protocol is msi, mesi, moesi or mesif";
         } else if (eql(word, "filter") or eql(word, "inclusive")) {
             const on = words.onOff() orelse return "this setting is on or off";
             if (eql(word, "filter")) c.filter = on else c.inclusive = on;
@@ -147,7 +149,7 @@ pub const Program = struct {
 };
 
 fn isSetting(word: []const u8) bool {
-    const all = [_][]const u8{ "cpus", "dmas", "line", "l1", "llc", "filter", "inclusive", "dma_writes", "latency" };
+    const all = [_][]const u8{ "protocol", "cpus", "dmas", "line", "l1", "llc", "filter", "inclusive", "dma_writes", "latency" };
     for (all) |s| if (eql(word, s)) return true;
     return false;
 }

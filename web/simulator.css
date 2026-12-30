@@ -130,14 +130,17 @@
 .sw-arrow { fill: none; stroke: var(--path); stroke-width: 2; stroke-dasharray: 1; animation: sw-appear 1ms var(--at) backwards, sw-trace 0.2s var(--at) backwards; }
 
 
-/* Ways of a set, in the drawing and the guide. A copy's MESI state is its
-   hue: amber for Modified (dirty), indigo for Exclusive, blue for Shared. */
+/* Ways of a set, in the drawing and the guide. A copy's state is its hue:
+   amber for dirty (Modified, Owned), indigo for a clean copy that answers
+   (Exclusive, Forward), blue for Shared. A dashed edge says other L1s may
+   hold the line too. */
 .sw-way rect { fill: var(--page); stroke: var(--line); }
 .sw svg .sw-letter { font-size: 12px; font-weight: 700; fill: var(--mute); }
-.sw-way.sw-modified rect, .sw-way.sw-dirty rect { fill: var(--state-tint); stroke: var(--state); }
-.sw svg .sw-way.sw-modified .sw-letter, .sw svg .sw-way.sw-dirty .sw-letter { fill: var(--state); }
-.sw-way.sw-exclusive rect { fill: var(--path-tint); stroke: var(--path); }
-.sw svg .sw-way.sw-exclusive .sw-letter { fill: var(--path); }
+.sw-way.sw-owned rect, .sw-way.sw-forward rect { stroke-dasharray: 3 2; }
+.sw-way.sw-modified rect, .sw-way.sw-owned rect, .sw-way.sw-dirty rect { fill: var(--state-tint); stroke: var(--state); }
+.sw svg .sw-way.sw-modified .sw-letter, .sw svg .sw-way.sw-owned .sw-letter, .sw svg .sw-way.sw-dirty .sw-letter { fill: var(--state); }
+.sw-way.sw-exclusive rect, .sw-way.sw-forward rect { fill: var(--path-tint); stroke: var(--path); }
+.sw svg .sw-way.sw-exclusive .sw-letter, .sw svg .sw-way.sw-forward .sw-letter { fill: var(--path); }
 .sw-way.sw-shared rect { fill: var(--host-tint); stroke: var(--host); }
 .sw svg .sw-way.sw-shared .sw-letter { fill: var(--host); }
 .sw-way.sw-clean rect { fill: var(--soft); stroke: var(--edge); }
@@ -266,10 +269,10 @@
 .sw-grid b { margin-right: 0.25rem; }
 .sw-grid .sw-touched th { color: var(--ink); font-weight: 700; box-shadow: inset 3px 0 var(--ink); }
 .sw-grid .sw-touched td { border-top-color: var(--edge); border-bottom-color: var(--edge); }
-.sw .sw-grid td.sw-modified, .sw .sw-grid td.sw-dirty { background: var(--state-tint); }
-.sw .sw-grid td.sw-modified b { color: var(--state); }
-.sw .sw-grid td.sw-exclusive { background: var(--path-tint); }
-.sw .sw-grid td.sw-exclusive b { color: var(--path); }
+.sw .sw-grid td.sw-modified, .sw .sw-grid td.sw-owned, .sw .sw-grid td.sw-dirty { background: var(--state-tint); }
+.sw .sw-grid td:is(.sw-modified, .sw-owned) b { color: var(--state); }
+.sw .sw-grid td.sw-exclusive, .sw .sw-grid td.sw-forward { background: var(--path-tint); }
+.sw .sw-grid td:is(.sw-exclusive, .sw-forward) b { color: var(--path); }
 .sw .sw-grid td.sw-shared { background: var(--host-tint); }
 .sw .sw-grid td.sw-shared b { color: var(--host); }
 .sw-hint { margin: 0.5rem 0 0; color: var(--mute); max-width: 90ch; }

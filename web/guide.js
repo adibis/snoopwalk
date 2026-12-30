@@ -36,6 +36,8 @@ const KEY = [
     [way("sw-modified", "M"), "Modified: the only copy, newer than memory."],
     [way("sw-exclusive", "E"), "Exclusive: the only copy, clean. A store turns it Modified with no message."],
     [way("sw-shared", "S"), "Shared: clean, and other L1s may hold it too."],
+    [way("sw-owned", "O"), "Owned, in MOESI: dirty, and other L1s may hold it Shared. It answers reads with its data and writes the line back when it leaves."],
+    [way("sw-forward", "F"), "Forward, in MESIF: clean and shared, and the one copy that answers reads with its data."],
     [way("sw-invalid", "I"), "Invalid: an empty way."],
     [way("sw-shared sw-focus", "S"), "The line this step is about."],
   ]],

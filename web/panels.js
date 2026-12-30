@@ -3,7 +3,7 @@
 // The state behind the drawing, one structure at a time.
 
 import { el } from "./elements.js";
-import { cpuName, hex, holders, LETTERS, list, plural, POLICIES, shape, STATES } from "./words.js";
+import { cpuName, dirty, hex, holders, LETTERS, list, plural, POLICIES, shape, STATES } from "./words.js";
 
 const empty = (text) => el("p", { class: "sw-empty" }, text);
 const heading = (title, hint) => el("h4", {}, title, hint && el("span", {}, hint));
@@ -29,6 +29,7 @@ export function results(states) {
     "snoops": t.snoops,
     "snoops that found nothing": t.snoops_empty,
     "snoops the filter spared": t.snoops_skipped,
+    "snoops that sent data straight to the requester": t.forwards,
     "back-invalidations": t.back_invalidations,
     "LLC hits": t.llc_hits,
     "LLC misses": t.llc_misses,
@@ -70,16 +71,23 @@ function line({ before, after }) {
   });
   const inLlc = llcOf(after);
   const wasLlc = llcOf(before);
-  const llcSays = (l) => (l ? `${l.dirty ? "dirty" : "clean"}, set ${l.set} way ${l.way}` : "no copy");
-  const newest = [...Array(c.cpus).keys()].find((i) => copyIn(after, i)?.state === "modified");
+  // An LLC copy that differs from the latest is either behind an Owned L1
+  // copy, under MOESI, or a way just taken whose data is still to come.
+  const llcSays = (l, s) => {
+    if (!l) return "no copy";
+    const behind = s.focus?.addr === a && l.data !== s.focus.latest;
+    const owned = [...Array(c.cpus).keys()].some((i) => dirty(copyIn(s, i)?.state));
+    return `${behind ? (owned ? `${l.dirty ? "dirty" : "clean"}, out of date` : "waiting for its data") : l.dirty ? "dirty" : "clean"}, set ${l.set} way ${l.way}`;
+  };
+  const newest = [...Array(c.cpus).keys()].find((i) => dirty(copyIn(after, i)?.state));
   const victims = after.masters.filter((m) => m.victim?.addr === a);
-  const carried = victims.find((m) => m.victim.state === "modified" && !m.victim.taken);
-  const where = newest !== undefined ? `${cpuName(newest)}'s L1, Modified` : carried ? `${carried.name}'s write back, on its way` : inLlc?.dirty ? "the LLC, dirty" : "memory";
+  const carried = victims.find((m) => dirty(m.victim.state) && !m.victim.taken);
+  const where = newest !== undefined ? `${cpuName(newest)}'s L1, ${STATES[copyIn(after, newest).state]}` : carried ? `${carried.name}'s write back, on its way` : inLlc?.dirty ? "the LLC, dirty" : "memory";
   return [el("div", { class: "sw-columns" },
     column(`Copies of ${hex(a)}`, `${c.line}-byte line`, l1Rows,
       victims.map((m) => row(`write back from ${m.name}`, m.victim.taken ? "taken by a snoop" : `on its way, ${STATES[m.victim.state]}`))),
     column("At the LLC", null,
-      row("LLC", llcSays(inLlc), llcSays(wasLlc)),
+      row("LLC", llcSays(inLlc, after), llcSays(wasLlc, before)),
       row("snoop filter", c.filter ? list(holders(focus.sharers, c.cpus)) || "no L1" : "off"),
       row("memory", focus.memory === focus.latest ? "up to date" : "out of date", undefined, false)),
     column("The latest data", null,

@@ -28,6 +28,7 @@ pub fn write(session: *Session, out: *std.Io.Writer) Json.Error!void {
 
     try j.objectField("config");
     try j.beginObject();
+    try field(&j, "protocol", c.protocol);
     try field(&j, "cpus", c.cpus);
     try field(&j, "dmas", c.dmas);
     try field(&j, "line", c.line);
@@ -69,7 +70,7 @@ pub fn write(session: *Session, out: *std.Io.Writer) Json.Error!void {
     try j.beginArray();
     for (s.l1s[0..c.cpus]) |*l1| {
         try j.beginArray();
-        try lines(&j, s, system.Mesi, l1);
+        try lines(&j, s, system.LineState, l1);
         try j.endArray();
     }
     try j.endArray();
@@ -131,7 +132,7 @@ fn lines(j: *Json, s: *const system.System, comptime State: type, ca: *const cac
         try field(j, "way", slot.way);
         try field(j, "addr", line);
         try field(j, "tag", ca.tags[i]);
-        if (State == system.Mesi) {
+        if (State == system.LineState) {
             try field(j, "state", st);
         } else {
             try field(j, "dirty", st.dirty);

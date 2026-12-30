@@ -20,8 +20,9 @@ visible is out.
    set.
 2. What a miss costs: which structures it passes through, which other
    masters it disturbs, and how many ticks each part takes.
-3. How the copies stay in step: every MESI state change in every cache, the
-   request that caused it and the snoops it sent.
+3. How the copies stay in step: every state change in every cache, the
+   request that caused it and the snoops it sent, under MSI, MESI, MOESI or
+   MESIF.
 4. What a DMA master does to the CPUs' caches, with no cache of its own: a
    read that has to fetch a dirty line from a CPU, a write that has to
    remove every copy.
@@ -76,7 +77,25 @@ visible is out.
 
 ## The protocol
 
-MESI in the L1s. The requests an L1 or a DMA engine sends to the LLC are
+The L1s run one of four protocols, chosen with the `protocol` setting, so
+that one program can be run under each and the runs compared:
+
+| Protocol | States | What it changes |
+|---|---|---|
+| MSI | M S I | No Exclusive: a line read first is Shared even with no other holder, so its first store needs an upgrade. |
+| MESI | M E S I | The default. A sole reader gets Exclusive and may store without asking. |
+| MOESI | M O E S I | A snooped Modified line becomes Owned: dirty and shared. The Owned copy answers reads with its data and is written back only when it leaves, so the LLC's copy can be out of date. |
+| MESIF | M E S I F | A read that finds other holders gets Forward, and the copy that answered drops to Shared. The Forward copy answers reads with its data, so a line the LLC has dropped comes from a neighbour, not memory. |
+
+The snoop filter records which copy answers for a line (any state but
+Shared), as a directory records an owner, and sends a read only to that
+copy; Shared copies are clean and are not snooped by a read. Data a snoop
+returns goes straight to the requester when the copy that gave it stays
+responsible for the line (Owned, Forward, or any copy for a DMA read);
+dirty data from a copy that gives up responsibility goes to the LLC, which
+turns dirty.
+
+The requests an L1 or a DMA engine sends to the LLC are
 named by what they ask for, in hardware voice, with the AMBA CHI name each
 one corresponds to in the docs, not in the model:
 
@@ -84,8 +103,8 @@ one corresponds to in the docs, not in the model:
 |---|---|---|---|
 | read shared | L1 | load miss | ReadShared |
 | read unique | L1 | store miss | ReadUnique |
-| upgrade | L1 | store to a line held Shared | CleanUnique |
-| write back | L1 | evicting a Modified line | WriteBackFull |
+| upgrade | L1 | store to a line held Shared, Owned or Forward | CleanUnique |
+| write back | L1 | evicting a Modified or Owned line | WriteBackFull |
 | evict | L1 | evicting a clean line, so the filter stays exact | Evict |
 | DMA read | DMA | coherent read, no allocation in the requester | ReadOnce |
 | DMA write | DMA | coherent write of whole lines | WriteUnique |

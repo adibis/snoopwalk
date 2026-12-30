@@ -15,9 +15,10 @@ const geometry = @import("geometry.zig");
 const replacement = @import("replacement.zig");
 const trace = @import("trace.zig");
 
-pub const Mesi = trace.Mesi;
+pub const LineState = trace.LineState;
 pub const Request = trace.Request;
 pub const Snoop = trace.Snoop;
+pub const Protocol = trace.Protocol;
 
 pub const max_masters = 8;
 pub const max_cpus = 4;
@@ -38,7 +39,7 @@ pub const LlcLine = struct {
     }
 };
 
-pub const L1 = cache.Cache(Mesi);
+pub const L1 = cache.Cache(LineState);
 pub const Llc = cache.Cache(LlcLine);
 
 /// Ticks each part takes.
@@ -59,6 +60,7 @@ pub const CacheConfig = struct {
 };
 
 pub const Config = struct {
+    protocol: Protocol = .mesi,
     cpus: u32 = 2,
     dmas: u32 = 0,
     /// One line size for the whole system.
@@ -122,7 +124,7 @@ pub const Blocked = enum { no, line, way };
 /// A line pushed out of an L1, between leaving it and reaching the LLC.
 pub const Victim = struct {
     addr: u32,
-    state: Mesi,
+    state: LineState,
     data: [max_line]u8,
     /// A snoop reached it first and took what the LLC needed.
     taken: bool = false,
@@ -152,6 +154,8 @@ pub const Totals = struct {
     memory_writes: u32 = 0,
     upgrades_lost: u32 = 0,
     stale_write_backs: u32 = 0,
+    /// Snoops whose data went straight to the requester.
+    forwards: u32 = 0,
     wrong: u32 = 0,
 };
 
@@ -179,6 +183,14 @@ pub const Master = struct {
     data: [max_line]u8 = undefined,
     have_data: bool = false,
     llc_slot: ?cache.Slot = null,
+    /// The LLC way was taken by this request and holds no data yet.
+    llc_fresh: bool = false,
+    /// What a DMA read must return: the line as it stood when the L1 with a
+    /// copy was snooped, or when the snoops were done if none had one. That
+    /// L1 keeps its copy and may store to it after, and the read is right to
+    /// miss the store.
+    want: [max_line]u8 = undefined,
+    wanted: bool = false,
     counters: Counters = .{},
 };
 
@@ -301,6 +313,8 @@ pub const System = struct {
         const w = s.work[mm.work.?];
         mm.have_data = false;
         mm.llc_slot = null;
+        mm.llc_fresh = false;
+        mm.wanted = false;
         mm.snoops = 0;
         if (s.isCpu(m)) {
             mm.addr = w.addr + mm.done * w.stride;
@@ -341,10 +355,10 @@ pub const System = struct {
         const set = g.set(mm.addr);
         if (l1.find(mm.addr)) |slot| {
             const st = l1.state(slot);
-            if (w.op == .load or st != .shared) {
+            if (w.op == .load or st.writable()) {
                 l1.use(slot);
                 mm.counters.hits += 1;
-                const to: Mesi = if (w.op == .store) .modified else st;
+                const to: LineState = if (w.op == .store) .modified else st;
                 s.note(.{ .kind = .l1_hit, .master = m, .addr = mm.addr, .set = set, .way = slot.way, .from = st, .to = to });
                 l1.setState(slot, to);
                 s.complete(m, slot);
@@ -352,7 +366,7 @@ pub const System = struct {
             }
             mm.request = .upgrade;
             mm.counters.upgrades += 1;
-            s.note(.{ .kind = .l1_miss, .master = m, .addr = mm.addr, .set = set, .way = slot.way, .from = .shared, .request = .upgrade });
+            s.note(.{ .kind = .l1_miss, .master = m, .addr = mm.addr, .set = set, .way = slot.way, .from = st, .request = .upgrade });
         } else {
             mm.request = if (w.op == .load) .read_shared else .read_unique;
             mm.counters.misses += 1;
@@ -364,7 +378,7 @@ pub const System = struct {
                 @memcpy(v.data[0..s.config.line], l1.bytes(slot));
                 mm.victim = v;
                 l1.drop(slot);
-                s.note(.{ .kind = .l1_victim, .master = m, .addr = v.addr, .set = slot.set, .way = slot.way, .from = st, .to = .invalid, .dirty = st == .modified, .request = if (st == .modified) .write_back else .evict });
+                s.note(.{ .kind = .l1_victim, .master = m, .addr = v.addr, .set = slot.set, .way = slot.way, .from = st, .to = .invalid, .dirty = st.dirty(), .request = if (st.dirty()) .write_back else .evict });
             }
         }
         mm.phase = if (mm.victim != null) .victim else .request;
@@ -447,12 +461,12 @@ pub const System = struct {
     fn victimArrives(s: *System, m: u8) void {
         const mm = &s.masters[m];
         const v = &mm.victim.?;
-        if (!s.hold(m, v.addr, if (v.state == .modified) .write_back else .evict)) return;
+        if (!s.hold(m, v.addr, if (v.state.dirty()) .write_back else .evict)) return;
         const bit = @as(u8, 1) << @intCast(m);
         if (v.taken) {
             s.totals.stale_write_backs += 1;
-            s.note(.{ .kind = .write_back_stale, .master = m, .addr = v.addr, .request = if (v.state == .modified) .write_back else .evict });
-        } else if (v.state == .modified) {
+            s.note(.{ .kind = .write_back_stale, .master = m, .addr = v.addr, .request = if (v.state.dirty()) .write_back else .evict });
+        } else if (v.state.dirty()) {
             mm.counters.write_backs += 1;
             s.sharerBits(v.addr).* &= ~bit;
             if (s.llc.find(v.addr)) |slot| {
@@ -522,18 +536,18 @@ pub const System = struct {
                 const cpu: u8 = @intCast(c);
                 if (bits.* & (@as(u8, 1) << @intCast(cpu)) == 0) continue;
                 const l1 = &s.l1s[cpu];
-                var from: Mesi = .invalid;
+                var from: LineState = .invalid;
                 var data: ?[]const u8 = null;
                 var found: trace.Found = .nowhere;
                 if (l1.find(line)) |ls| {
                     from = l1.state(ls);
-                    if (from == .modified) data = l1.bytes(ls);
+                    if (from.dirty()) data = l1.bytes(ls);
                     l1.drop(ls);
                     found = .l1;
                 } else if (s.masters[cpu].victim) |*v| {
                     if (v.addr == line and !v.taken) {
                         from = v.state;
-                        if (from == .modified) data = v.data[0..n];
+                        if (from.dirty()) data = v.data[0..n];
                         v.taken = true;
                         found = .write_back;
                     }
@@ -589,6 +603,7 @@ pub const System = struct {
                 const zero: [max_line]u8 = @splat(0);
                 s.llc.fill(slot, line, .{ .present = true }, zero[0..s.config.line]);
                 mm.llc_slot = slot;
+                mm.llc_fresh = true;
             } else {
                 s.totals.llc_misses += 1;
                 s.note(.{ .kind = .llc_miss, .master = m, .addr = line, .set = g.set(line) });
@@ -603,12 +618,18 @@ pub const System = struct {
             .dma_read => .read,
             else => .invalidate,
         };
-        // Two holders or more can only both be Shared, and clean: the filter
-        // knows that nobody has data to give.
-        if (s.config.filter and mm.snoop != .invalidate and @popCount(targets) >= 2) {
-            s.totals.snoops_skipped += @popCount(targets);
-            s.note(.{ .kind = .snoop_skipped, .master = m, .addr = line, .snoop = mm.snoop, .value = @popCount(targets) });
-            targets = 0;
+        // A read needs only the copy that answers for the line, if one does:
+        // the filter, like a directory, records which that is. Shared copies
+        // are clean and are left alone.
+        if (s.config.filter and mm.snoop != .invalidate) {
+            const answer = s.answering(line, m);
+            const asked: u8 = if (answer) |a| @as(u8, 1) << @intCast(a) else 0;
+            const spared = @popCount(targets & ~asked);
+            if (spared > 0) {
+                s.totals.snoops_skipped += spared;
+                s.note(.{ .kind = .snoop_skipped, .master = m, .addr = line, .snoop = mm.snoop, .value = spared, .target = answer });
+            }
+            targets = asked;
         }
         mm.snoops = targets;
         if (targets != 0) {
@@ -626,21 +647,20 @@ pub const System = struct {
         const bit = @as(u8, 1) << @intCast(cpu);
         const bits = s.sharerBits(line);
         const l1 = &s.l1s[cpu];
-        var from: Mesi = .invalid;
-        var to: Mesi = .invalid;
+        var from: LineState = .invalid;
+        var to: LineState = .invalid;
         var data: ?[]const u8 = null;
         var found: trace.Found = .nowhere;
+        var forwarded = false;
         if (l1.find(line)) |slot| {
             found = .l1;
             from = l1.state(slot);
-            if (from == .modified) data = l1.bytes(slot);
-            to = switch (mm.snoop) {
-                .share => .shared,
-                .invalidate => .invalid,
-                .read => from,
-            };
+            to = s.afterSnoop(from);
             // The data is copied before the copy is dropped.
-            if (data) |d| s.gave(m, d);
+            if (s.gives(from)) {
+                data = l1.bytes(slot);
+                forwarded = s.gave(m, l1.bytes(slot), from, to);
+            }
             if (to == .invalid) {
                 l1.drop(slot);
                 bits.* &= ~bit;
@@ -649,22 +669,27 @@ pub const System = struct {
             if (v.addr == line and !v.taken) {
                 found = .write_back;
                 from = v.state;
-                if (from == .modified) s.gave(m, v.data[0..n]);
-                data = if (from == .modified) v.data[0..n] else null;
-                to = .invalid;
+                // A line on its way out keeps no copy, whatever the snoop.
+                to = if (mm.snoop == .read) from else .invalid;
+                if (s.gives(from)) {
+                    data = v.data[0..n];
+                    forwarded = s.gave(m, v.data[0..n], from, .invalid);
+                }
                 if (mm.snoop != .read) {
                     v.taken = true;
                     bits.* &= ~bit;
-                } else to = from;
+                }
             }
         }
+        if (forwarded) s.totals.forwards += 1;
+        if (mm.request == .dma_read and found == .l1) s.snapshot(m);
         s.masters[cpu].counters.snooped += 1;
         s.totals.snoops += 1;
         if (found == .nowhere) {
             s.masters[cpu].counters.snooped_empty += 1;
             s.totals.snoops_empty += 1;
         }
-        s.note(.{ .kind = .snoop, .master = m, .target = cpu, .addr = line, .snoop = mm.snoop, .from = from, .to = to, .dirty = data != null, .found = found });
+        s.note(.{ .kind = .snoop, .master = m, .target = cpu, .addr = line, .snoop = mm.snoop, .from = from, .to = to, .dirty = data != null and from.dirty(), .forwarded = forwarded, .found = found });
         if (mm.snoops != 0) {
             mm.due = s.now + s.config.latency.snoop;
             return;
@@ -672,24 +697,68 @@ pub const System = struct {
         s.afterSnoops(m);
     }
 
-    /// Dirty data from a snoop: the newest copy there is.
-    fn gave(s: *System, m: u8, d: []const u8) void {
+    fn snapshot(s: *System, m: u8) void {
+        const mm = &s.masters[m];
+        const line = s.lineOf(mm.addr);
+        @memcpy(mm.want[0..s.config.line], s.latest[line..][0..s.config.line]);
+        mm.wanted = true;
+    }
+
+    /// What a snoop leaves of a copy, under the protocol in use.
+    fn afterSnoop(s: *const System, from: LineState) LineState {
+        const mm = s.masters[s.acting.?];
+        return switch (mm.snoop) {
+            .invalidate => .invalid,
+            .read => from,
+            // MOESI keeps a dirty line dirty and shared: the Owned copy
+            // answers the next reader too, and nothing is written back.
+            .share => if (s.config.protocol == .moesi and from.dirty()) .owned else .shared,
+        };
+    }
+
+    /// Whether a snooped copy hands over its data: a dirty one always, and
+    /// under MESIF a clean one that answers, so that a read need not go to
+    /// memory for a line the LLC has dropped.
+    fn gives(s: *const System, from: LineState) bool {
+        return from.dirty() or (s.config.protocol == .mesif and from.answers());
+    }
+
+    /// Takes a snoop's data. Returns whether it went straight to the
+    /// requester, leaving the LLC's copy as it was.
+    fn gave(s: *System, m: u8, d: []const u8, from: LineState, to: LineState) bool {
         const mm = &s.masters[m];
         const n = s.config.line;
-        if (mm.request == .dma_write) return;
+        // A DMA write replaces the line, and an upgrade already has it: of
+        // the data, only a dirty copy's matters, and only to the LLC.
+        if (mm.request == .dma_write) return false;
+        if (mm.request == .upgrade) {
+            if (from.dirty()) if (mm.llc_slot) |slot| {
+                @memcpy(s.llc.bytes(slot), d);
+                s.llc.setState(slot, .{ .present = true, .dirty = true });
+            };
+            return false;
+        }
         @memcpy(mm.data[0..n], d);
         mm.have_data = true;
         // A DMA read leaves every copy as it was, the LLC's too.
-        if (mm.request == .dma_read) return;
-        if (mm.llc_slot) |slot| {
+        if (mm.request == .dma_read) return true;
+        const slot = mm.llc_slot orelse return true;
+        if (from.dirty() and to != .owned) {
+            // The dirty data is now the LLC's to keep.
             @memcpy(s.llc.bytes(slot), d);
             s.llc.setState(slot, .{ .present = true, .dirty = true });
+            return false;
         }
+        // An LLC way this request has only just taken gets the data, clean:
+        // the copy that answered stays responsible for it.
+        if (mm.llc_fresh) @memcpy(s.llc.bytes(slot), d);
+        return true;
     }
 
     fn afterSnoops(s: *System, m: u8) void {
         const mm = &s.masters[m];
         const line = s.lineOf(mm.addr);
+        if (mm.request == .dma_read and !mm.wanted) s.snapshot(m);
         if (mm.request == .dma_write) {
             s.sharerBits(line).* = 0;
             if (s.config.dma_allocate) {
@@ -751,11 +820,11 @@ pub const System = struct {
             const own = @as(u8, 1) << @intCast(m);
             const l1 = &s.l1s[m];
             var slot: cache.Slot = undefined;
-            var from: Mesi = .invalid;
-            var to: Mesi = undefined;
+            var from: LineState = .invalid;
+            var to: LineState = undefined;
             if (mm.request == .upgrade) {
                 slot = l1.find(line).?;
-                from = .shared;
+                from = l1.state(slot);
                 to = .modified;
                 l1.setState(slot, to);
                 l1.use(slot);
@@ -763,7 +832,7 @@ pub const System = struct {
             } else {
                 slot = l1.place(line);
                 std.debug.assert(!l1.state(slot).valid());
-                to = if (mm.request == .read_unique) .modified else if (bits.* & ~own != 0) .shared else .exclusive;
+                to = if (mm.request == .read_unique) .modified else s.granted(bits.* & ~own != 0);
                 l1.fill(slot, line, to, mm.data[0..n]);
                 bits.* = if (mm.request == .read_unique) own else bits.* | own;
             }
@@ -772,7 +841,7 @@ pub const System = struct {
         } else if (mm.request == .dma_read) {
             const w = s.work[mm.work.?];
             const at = if (mm.done == 0) w.addr - line else 0;
-            const wrong = !std.mem.eql(u8, mm.data[0..n], s.latest[line..][0..n]);
+            const wrong = !std.mem.eql(u8, mm.data[0..n], mm.want[0..n]);
             if (wrong) s.totals.wrong += 1;
             s.note(.{ .kind = .dma_read_done, .master = m, .addr = line, .value = std.mem.readInt(u32, mm.data[at & ~@as(u32, 3) ..][0..4], .little), .wrong = wrong });
         } else {
@@ -780,6 +849,47 @@ pub const System = struct {
         }
         s.release(m);
         s.finish(m);
+    }
+
+    /// Whether an L1 or a master in flight may hold a newer copy of a line
+    /// than the LLC and memory.
+    fn dirtyAbove(s: *const System, line: u32) bool {
+        for (0..s.config.cpus) |c| {
+            if (s.l1s[c].find(line)) |slot| if (s.l1s[c].state(slot).dirty()) return true;
+        }
+        for (s.masters[0..s.config.masters()]) |mm| {
+            if (mm.phase == .finished) continue;
+            if (mm.owns == line) return true;
+            if (mm.victim) |v| if (v.addr == line) return true;
+        }
+        return false;
+    }
+
+    /// The state a read shared is granted, by whether other L1s hold the
+    /// line.
+    fn granted(s: *const System, others: bool) LineState {
+        return switch (s.config.protocol) {
+            // MSI has no Exclusive: a sole copy is Shared too, and its first
+            // store needs an upgrade.
+            .msi => .shared,
+            .mesi, .moesi => if (others) .shared else .exclusive,
+            // The newest reader answers the next one.
+            .mesif => if (others) .forward else .exclusive,
+        };
+    }
+
+    /// The CPU whose copy answers for a line: one in any state but Shared,
+    /// in its L1 or in a write back on its way.
+    fn answering(s: *const System, line: u32, except: u8) ?u8 {
+        for (0..s.config.cpus) |c| {
+            if (c == except) continue;
+            if (s.l1s[c].find(line)) |slot| {
+                if (s.l1s[c].state(slot).answers()) return @intCast(c);
+            } else if (s.masters[c].victim) |v| {
+                if (v.addr == line and !v.taken and v.state.answers()) return @intCast(c);
+            }
+        }
+        return null;
     }
 
     // Checks, for the tests and for the session to stop on.
@@ -801,14 +911,31 @@ pub const System = struct {
                 if (s.sharers[line / n] & bit == 0) return "an L1 holds a line the snoop filter does not know of";
                 if (!std.mem.eql(u8, l1.data[i * n ..][0..n], s.latest[line..][0..n])) return "an L1 holds a stale copy";
                 if (s.config.inclusive and s.llc.find(line) == null) return "an inclusive LLC lacks a line an L1 holds";
+                const allowed = switch (s.config.protocol) {
+                    .msi => st == .shared or st == .modified,
+                    .mesi => st != .owned and st != .forward,
+                    .moesi => st != .forward,
+                    .mesif => st != .owned,
+                };
+                if (!allowed) return "an L1 holds a line in a state its protocol does not have";
                 for (0..s.config.cpus) |o| {
                     if (o == c) continue;
                     if (s.l1s[o].find(line)) |os| {
                         const other = s.l1s[o].state(os);
-                        if (st != .shared or other != .shared) return "two L1s hold one line and one of them is not Shared";
+                        if (st != .shared and other != .shared) return "two L1s hold one line and neither is Shared";
+                        if (st.writable() or other.writable()) return "an L1 may write a line another L1 holds";
                     }
                 }
             }
+        }
+        // A line no L1 holds dirty, and that nothing is moving, has its
+        // latest data in the LLC, or in memory if the LLC lacks it.
+        // Only the lines a step's notes name can have changed.
+        for (s.trace.notes[0..s.trace.len]) |told| {
+            const line = told.addr & ~(n - 1);
+            if (s.dirtyAbove(line)) continue;
+            const ok = if (s.llc.find(line)) |slot| std.mem.eql(u8, s.llc.read(slot), s.latest[line..][0..n]) else std.mem.eql(u8, s.memory[line..][0..n], s.latest[line..][0..n]);
+            if (!ok) return "a line's latest data is in no cache and not in memory";
         }
         return null;
     }

@@ -84,6 +84,11 @@ pub fn Cache(comptime State: type) type {
             return c.data[start..][0..c.geo.line];
         }
 
+        pub fn read(c: *const Self, s: Slot) []const u8 {
+            const start = s.index(c.geo.ways) * c.geo.line;
+            return c.data[start..][0..c.geo.line];
+        }
+
         /// Puts `addr`'s line in `s`, with `line_data`, as just used.
         pub fn fill(c: *Self, s: Slot, addr: u32, st: State, line_data: []const u8) void {
             std.debug.assert(line_data.len == c.geo.line);

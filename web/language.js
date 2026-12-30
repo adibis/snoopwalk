@@ -18,6 +18,7 @@ export const STATEMENTS = [
     { form: "dma0 wait T", add: "dma0 wait 50", says: "Let T ticks pass." },
   ]],
   ["Settings", "Settings may go anywhere, and apply to the whole run.", [
+    { form: "protocol P", add: "protocol moesi", says: "The coherence protocol: msi, mesi, moesi or mesif.", initial: (c) => c.protocol },
     { form: "cpus N", add: "cpus 4", says: "CPUs, each with its own L1: 1 to 4.", initial: (c) => c.cpus },
     { form: "dmas N", add: "dmas 1", says: "DMA engines: up to 8 masters in all.", initial: (c) => c.dmas },
     { form: "line N", add: "line 32", says: "Bytes in a line, for every cache: 16, 32, 64 or 128.", initial: (c) => c.line },
