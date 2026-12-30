@@ -20,10 +20,17 @@ const ROW = 20;
 
 /** Where the blocks go: an L1 is as tall as the ways it lists, and the MMUs
     take a row of their own. */
-function layout(ways, translate) {
+// With this many masters or fewer, each column is wide enough to put a CPU's
+// MMU beside its L1 and the SMMU where a DMA engine has no cache, so
+// translation costs the drawing no height. With more, they take a row of
+// their own above the L1s.
+const BESIDE = 3;
+
+function layout(ways, translate, beside) {
   const rows = Math.min(ways, ROWS) + (ways > ROWS ? 1 : 0);
   const MMU = { y: 100, h: 46 };
-  const L1 = { y: translate ? MMU.y + MMU.h + 30 : 100, h: 32 + rows * ROW + 24 };
+  const L1 = { y: translate && !beside ? MMU.y + MMU.h + 30 : 100, h: 32 + rows * ROW + 24 };
+  if (beside) Object.assign(MMU, { y: L1.y, h: L1.h });
   const BUS = { x: 20, y: L1.y + L1.h + 36, w: WIDTH - 40, h: 28 };
   const y = BUS.y + BUS.h + 34;
   return { MMU, L1, BUS, FILTER: { x: 120, y, w: 250, h: 66 }, LLC: { x: 390, y, w: 620, h: 112 }, MEMORY: { x: 1060, y, w: 300, h: 66 }, height: y + 122 };
@@ -32,8 +39,8 @@ function layout(ways, translate) {
 const text = (x, y, content, className, anchor = "start") => svg("text", { x, y, class: className, "text-anchor": anchor }, content);
 
 /** Where each master's column is. */
-function columns(n) {
-  const w = Math.min(280, (WIDTH - 40) / n);
+function columns(n, wide) {
+  const w = Math.min(wide ? 440 : 280, (WIDTH - 40) / n);
   const left = (WIDTH - n * w) / 2;
   return [...Array(n).keys()].map((i) => ({ x: left + i * w + 10, w: w - 20, mid: left + i * w + w / 2 }));
 }
@@ -108,10 +115,11 @@ export class Stage {
     const when = new Map(walk.order.map((id, i) => [id, i * gap]));
     const end = walk.order.length * gap;
     const c = state.config;
-    this.at = layout(c.l1.ways, c.translate);
+    const beside = c.translate && state.masters.length <= BESIDE;
+    this.at = layout(c.l1.ways, c.translate, beside);
     const { MMU, L1, BUS, FILTER, LLC, MEMORY } = this.at;
     this.root.setAttribute("viewBox", `0 0 ${WIDTH} ${this.at.height}`);
-    const cols = columns(state.masters.length);
+    const cols = columns(state.masters.length, beside);
     const focus = state.focus?.addr ?? null;
     const lit = (id) => when.has(id);
     const style = (id) => `--at:${when.get(id) ?? 0}ms;--end:${end}ms`;
@@ -127,7 +135,19 @@ export class Stage {
       const doing = this.doing(m, state);
       parts.push(box(`m${i}`, m.cpu ? "path" : "host", { x: col.x, y: MASTER.y, w: col.w, h: MASTER.h }, m.name, `${m.name}: ${doing}`,
         text(col.x + 14, MASTER.y + 40, this.clip(doing, col.w - 20), "sw-value")));
-      if (m.cpu) {
+      if (m.cpu && beside) {
+        // The MMU on the left of the L1 row, the L1 on the right: the
+        // master's request goes down into the MMU and across to the L1.
+        const left = { x: col.x, w: Math.round(col.w * 0.42) };
+        left.mid = left.x + left.w / 2;
+        const right = { x: left.x + left.w + 36, w: col.w - left.w - 36 };
+        right.mid = right.x + right.w / 2;
+        parts.push(arrow(`ml${i}`, `M${left.mid} ${MASTER.y + MASTER.h + 4}V${MMU.y - 4}`));
+        parts.push(this.mmu(i, left, state, box));
+        parts.push(arrow(`tl${i}`, `M${left.x + left.w + 4} ${L1.y + L1.h / 2}H${right.x - 4}`));
+        parts.push(this.l1(i, right, focus, state, box));
+        parts.push(arrow(`lb${i}`, `M${right.mid} ${L1.y + L1.h + 4}V${BUS.y - 4}`));
+      } else if (m.cpu) {
         if (c.translate) {
           parts.push(arrow(`ml${i}`, `M${col.mid} ${MASTER.y + MASTER.h + 4}V${MMU.y - 4}`));
           parts.push(this.mmu(i, col, state, box));
@@ -138,7 +158,7 @@ export class Stage {
       } else if (m.translated) {
         parts.push(arrow(`ml${i}`, `M${col.mid} ${MASTER.y + MASTER.h + 4}V${MMU.y - 4}`, true));
         parts.push(arrow(`ts${i}`, `M${col.mid} ${MMU.y + MMU.h + 4}V${BUS.y - 4}`, true));
-        parts.push(text(col.mid + 8, L1.y + L1.h / 2 + 4, "no cache", "sw-rest"));
+        if (!beside) parts.push(text(col.mid + 8, L1.y + L1.h / 2 + 4, "no cache", "sw-rest"));
       } else {
         parts.push(arrow(`ml${i}`, `M${col.mid} ${MASTER.y + MASTER.h + 4}V${BUS.y - 4}`, true));
         parts.push(text(col.mid + 8, L1.y + L1.h / 2 + 4, c.translate ? "no cache, bypasses the SMMU" : "no cache", "sw-rest"));
@@ -188,11 +208,31 @@ export class Stage {
 
   mmu(i, col, state, box) {
     const { MMU } = this.at;
-    const held = state.translation.mmus[i].tlb.length;
+    const tlb = state.translation.mmus[i].tlb;
     const doing = this.translating(state.notes, [i], state);
     return box(`mmu${i}`, "state", { x: col.x, y: MMU.y, w: col.w, h: MMU.h }, "MMU", `MMU of ${state.masters[i].name}`,
-      text(col.x + col.w - 10, MMU.y + 20, `TLB ${held} of ${state.config.tlb}`, "sw-rest", "end"),
-      text(col.x + 14, MMU.y + 38, this.clip(doing ?? (held ? `holds ${plural(held, "page")}` : "TLB empty"), col.w - 24), doing ? "sw-value" : "sw-rest"));
+      text(col.x + col.w - 10, MMU.y + 20, `TLB ${tlb.length} of ${state.config.tlb}`, "sw-rest", "end"),
+      this.inside(col, doing, tlb, state.translation.pending.cpus));
+  }
+
+  /** A translation unit's news, and, when its box is tall enough, the pages
+      its TLB holds. A tall box splits its news after the address. An entry
+      the tables no longer give is old while its page waits for an
+      invalidate, and stale after. */
+  inside({ x, w }, doing, tlb, waiting) {
+    const { MMU } = this.at;
+    const fit = (s) => this.clip(s, w - 24);
+    if (MMU.h < 80) return text(x + 14, MMU.y + 38, fit(doing ?? (tlb.length ? `holds ${plural(tlb.length, "page")}` : "TLB empty")), doing ? "sw-value" : "sw-rest");
+    const news = doing === null ? [] : doing.length * 7.8 > w - 24 && doing.includes(": ") ? doing.split(/: (.*)/s).slice(0, 2) : [doing];
+    const room = Math.floor((MMU.h - 46 - news.length * ROW) / ROW);
+    const shown = tlb.length > room ? Math.max(room - 1, 0) : tlb.length;
+    let y = MMU.y + 42;
+    const out = news.map((s) => { const t = text(x + 14, y, fit(s), "sw-value"); y += ROW; return t; });
+    if (news.length) y += 4;
+    if (tlb.length === 0) out.push(text(x + 14, y, "TLB empty", "sw-rest"));
+    tlb.slice(0, shown).forEach((e) => { out.push(text(x + 14, y, fit(`${hex(e.va)} → ${hex(e.pa)}${e.current ? "" : waiting.includes(e.va) ? ", old" : ", stale"}`), e.current ? "sw-rest" : "sw-value sw-miss")); y += ROW; });
+    if (shown < tlb.length) out.push(text(x + 14, y, `${tlb.length - shown} more`, "sw-rest"));
+    return out;
   }
 
   smmu(left, right, state, box) {
@@ -204,7 +244,7 @@ export class Stage {
     const events = t.events.length;
     return box("smmu", "state", { x: left, y: MMU.y, w, h: MMU.h }, "SMMU", "SMMU",
       text(right - 10, MMU.y + 20, this.clip(`TLB ${t.smmu.tlb.length} of ${state.config.tlb}${events ? `, ${plural(events, "event")}` : ""}${w > 400 ? `, ${t.own_io ? "own tables" : "the CPUs' tables"}, ${RACES[state.config.walk_race]}` : ""}`, w - 70), "sw-rest", "end"),
-      text(left + 14, MMU.y + 38, this.clip(doing ?? (t.smmu.tlb.length ? `holds ${plural(t.smmu.tlb.length, "page")}` : "TLB empty"), w - 24), doing ? "sw-value" : "sw-rest"));
+      this.inside({ x: left, w }, doing, t.smmu.tlb, t.pending.smmu));
   }
 
   clip(s, width) {
