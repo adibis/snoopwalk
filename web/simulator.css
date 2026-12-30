@@ -125,6 +125,7 @@
 .sw .sw-still * { animation: none !important; }
 .sw .sw-still .sw-peak .sw-box { fill: var(--hue); stroke: var(--hue); stroke-width: 4; }
 .sw .sw-still .sw-peak :is(.sw-name, .sw-value, .sw-old, .sw-rest) { fill: var(--on); }
+.sw .sw-still .sw-peak .sw-way .sw-value { fill: var(--on); }
 .sw svg .sw-peak .sw-rest { animation: sw-on 0.2s var(--end) forwards; }
 .sw-arrow { fill: none; stroke: var(--path); stroke-width: 2; stroke-dasharray: 1; animation: sw-appear 1ms var(--at) backwards, sw-trace 0.2s var(--at) backwards; }
 
@@ -148,6 +149,8 @@
 .sw-tip-rest { fill: var(--edge); }
 .sw-tip-lit { fill: var(--path); }
 .sw svg .sw-stale { fill: var(--state); font-weight: 700; }
+.sw svg .sw-hit { fill: var(--path); font-weight: 700; }
+.sw svg .sw-miss { fill: var(--state); font-weight: 700; }
 .sw .sw-block.sw-held { --hue: var(--state); --tint: var(--state-tint); }
 
 /* The program */

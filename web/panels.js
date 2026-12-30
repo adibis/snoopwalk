@@ -126,7 +126,7 @@ function grid(lines, s, touched, cell, rows) {
       el("tbody", {}, shown.slice(0, rows).map((set) => el("tr", { class: set === touched ? "sw-touched" : "" },
         el("th", {}, String(set)),
         [...Array(s.ways).keys()].map((w) => cell(lines.find((l) => l.set === set && l.way === w))))))),
-    el("p", { class: "sw-hint" }, `${plural(used.size - (lines.some((l) => l.set === touched) || touched === null ? 0 : 1), "set")} of ${s.sets} in use. ${POLICIES[s.policy]}: the number is the line's place in use order, 0 the oldest; ⌖ marks the way a miss would take.`),
+    el("p", { class: "sw-hint" }, `${plural(used.size - (lines.some((l) => l.set === touched) || touched === null ? 0 : 1), "set")} of ${s.sets} in use. ${POLICIES[s.policy]}: the number is the line's place in use order, 0 the oldest; next marks the way a miss in a full set would take.`),
   ];
 }
 
@@ -134,7 +134,7 @@ function l1({ after, h, rows }) {
   const s = after.config.l1;
   const note = after.notes.find((n) => (n.master === h && n.set != null && ["l1_hit", "l1_miss", "l1_victim", "fill"].includes(n.kind)) || (n.target === h && n.kind !== "waits"));
   const touched = note ? (note.addr >> s.offset_bits) & (s.sets - 1) : null;
-  const cell = (l) => el("td", { class: l ? `sw-${l.state}` : "sw-invalid" }, l ? [el("b", {}, LETTERS[l.state]), ` ${hex(l.addr)} `, el("small", {}, `${l.age}${l.next ? " ⌖" : ""}`)] : "");
+  const cell = (l) => el("td", { class: l ? `sw-${l.state}` : "sw-invalid" }, l ? [el("b", {}, LETTERS[l.state]), ` ${hex(l.addr)} `, el("small", {}, `${l.age}${l.next ? " next" : ""}`)] : "");
   return [heading(`L1 of ${cpuName(h)}`, shape(s)), grid(after.l1s[h], s, touched, cell, rows)];
 }
 
@@ -143,7 +143,7 @@ function llc({ after, rows }) {
   const c = after.config;
   const note = after.notes.find((n) => n.kind.startsWith("llc") || n.kind === "accepted");
   const touched = note ? (note.addr >> s.offset_bits) & (s.sets - 1) : null;
-  const cell = (l) => el("td", { class: l ? (l.dirty ? "sw-dirty" : "sw-clean") : "sw-invalid" }, l ? [`${hex(l.addr)} `, el("small", {}, `${l.dirty ? "dirty " : ""}${holders(l.sharers, c.cpus).map((n) => n.slice(3)).join("")} ${l.age}${l.next ? " ⌖" : ""}`)] : "");
+  const cell = (l) => el("td", { class: l ? (l.dirty ? "sw-dirty" : "sw-clean") : "sw-invalid" }, l ? [`${hex(l.addr)} `, el("small", {}, `${l.dirty ? "dirty " : ""}${holders(l.sharers, c.cpus).map((n) => n.slice(3)).join("")} ${l.age}${l.next ? " next" : ""}`)] : "");
   return [heading("Shared LLC", `${shape(s)}, ${c.inclusive ? "inclusive" : "not inclusive"}; digits after an address are the CPUs whose L1 holds it`), grid(after.llc, s, touched, cell, rows)];
 }
 

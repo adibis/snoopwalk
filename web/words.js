@@ -13,7 +13,9 @@ export const POLICIES = { lru: "LRU", fifo: "FIFO", plru: "tree PLRU" };
 export const STATUSES = { running: "running", done: "finished", invalid: "not started", stopped: "stopped", broken: "broken" };
 
 export const hex = (n) => `0x${n.toString(16).toUpperCase()}`;
-export const value = (n) => (n < 0x10000 ? String(n) : hex(n));
+// Small numbers read as written; larger ones in hex, where an address
+// shows as an address.
+export const value = (n) => (n < 256 ? String(n) : hex(n));
 export const size = (n) => (n >= 1024 && n % 1024 === 0 ? `${n / 1024}K` : String(n));
 export const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 export const cpuName = (i) => `cpu${i}`;
@@ -42,7 +44,9 @@ export function sentence(n, state) {
       return `${m} stores to ${a} and hits in its L1, where the line is already Modified.`;
     case "l1_miss":
       if (n.request === "upgrade") return `${m} stores to ${a}. Its L1 holds the line Shared, which does not allow a write, so it asks the LLC for an upgrade.`;
-      return `${m} ${n.request === "read_shared" ? "loads" : "stores to"} ${a}. Its L1 misses in ${where}, so it sends a ${REQUESTS[n.request]} to the LLC.`;
+      return n.request === "read_shared"
+        ? `${m} loads ${a}. Its L1 misses in ${where}, so it asks the LLC for a copy to read: a read shared.`
+        : `${m} stores to ${a}. Its L1 misses in ${where}, so it asks the LLC for the only copy, which it may write: a read unique.`;
     case "l1_victim":
       return n.dirty
         ? `The set is full: way ${n.way} gives up ${a}, which is Modified, so a write back carries its data to the LLC first.`

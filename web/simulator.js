@@ -282,7 +282,8 @@ export async function mount(root, { base, start, onChoose, links = [], home, onE
     off(backButton, at === 0);
     slider.value = at;
     slider.setAttribute("aria-valuetext", at === 0 ? "start" : `${at} of ${last}`);
-    count.textContent = `${at} of ${last}, tick ${states[at]?.now ?? 0}`;
+    const took = at > 0 ? states[at].now - states[at - 1].now : 0;
+    count.textContent = `${at} of ${last}, tick ${states[at]?.now ?? 0}${took > 0 ? ` (+${took})` : ""}`;
     [...marks.children].forEach((mark) => mark.classList.toggle("sw-past", parseFloat(mark.style.left) <= (at / last) * 100 + 0.01));
   }
 

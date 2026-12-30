@@ -208,8 +208,11 @@ pub const System = struct {
         s.now = 0;
         for (s.l1s[0..config.cpus]) |*l| l.reset(config.l1Geometry(), config.l1.policy);
         s.llc.reset(config.llcGeometry(), config.llc.policy);
-        @memset(&s.memory, 0);
-        @memset(&s.latest, 0);
+        // Every word starts as its own address, so that a load shows where
+        // its data came from.
+        var at: u32 = 0;
+        while (at < memory_bytes) : (at += 4) std.mem.writeInt(u32, s.memory[at..][0..4], at, .little);
+        @memcpy(&s.latest, &s.memory);
         @memset(&s.sharers, 0);
         @memcpy(s.work[0..work.len], work);
         s.work_count = @intCast(work.len);

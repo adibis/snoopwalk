@@ -6,23 +6,30 @@
 // through, in order, and leaves one block solid.
 
 import { pressable, svg } from "./elements.js";
-import { hex, holders, LETTERS, list } from "./words.js";
+import { hex, holders, LETTERS, list, value } from "./words.js";
 
 const WIDTH = 1416;
-const HEIGHT = 352;
 const STAGE_MS = 200;
 const MASTER = { y: 12, h: 54 };
-const L1 = { y: 100, h: 78 };
-const BUS = { x: 20, y: 214, w: WIDTH - 40, h: 28 };
-const FILTER = { x: 120, y: 276, w: 250, h: 66 };
-const LLC = { x: 390, y: 276, w: 620, h: 66 };
-const MEMORY = { x: 1060, y: 276, w: 300, h: 66 };
+// An L1 lists this many ways of a set, one a row; a wider set says how many
+// more there are.
+const ROWS = 4;
+const ROW = 20;
+
+/** Where the blocks go: an L1 is as tall as the ways it lists. */
+function layout(ways) {
+  const rows = Math.min(ways, ROWS) + (ways > ROWS ? 1 : 0);
+  const L1 = { y: 100, h: 32 + rows * ROW + 24 };
+  const BUS = { x: 20, y: L1.y + L1.h + 36, w: WIDTH - 40, h: 28 };
+  const y = BUS.y + BUS.h + 34;
+  return { L1, BUS, FILTER: { x: 120, y, w: 250, h: 66 }, LLC: { x: 390, y, w: 620, h: 66 }, MEMORY: { x: 1060, y, w: 300, h: 66 }, height: y + 76 };
+}
 
 const text = (x, y, content, className, anchor = "start") => svg("text", { x, y, class: className, "text-anchor": anchor }, content);
 
 /** Where each master's column is. */
 function columns(n) {
-  const w = Math.min(220, (WIDTH - 40) / n);
+  const w = Math.min(280, (WIDTH - 40) / n);
   const left = (WIDTH - n * w) / 2;
   return [...Array(n).keys()].map((i) => ({ x: left + i * w + 10, w: w - 20, mid: left + i * w + w / 2 }));
 }
@@ -65,7 +72,7 @@ export function walkOf(state) {
 export class Stage {
   constructor({ onBlock }) {
     this.onBlock = onBlock;
-    this.root = svg("svg", { class: "sw-stage", viewBox: `0 0 ${WIDTH} ${HEIGHT}`, role: "group", "aria-label": "The masters at the top, the interconnect, and the shared LLC with memory at the bottom" },
+    this.root = svg("svg", { class: "sw-stage", viewBox: `0 0 ${WIDTH} 400`, role: "group", "aria-label": "The masters at the top, the interconnect, and the shared LLC with memory at the bottom" },
       svg("defs", {}, ["rest", "lit"].map((kind) => svg("marker", { id: `sw-tip-${kind}`, viewBox: "0 0 8 8", refX: 6, refY: 4, markerUnits: "userSpaceOnUse", markerWidth: 9, markerHeight: 9, orient: "auto-start-reverse" }, svg("path", { d: "M0 0L8 4L0 8z", class: `sw-tip-${kind}` })))));
   }
 
@@ -84,6 +91,9 @@ export class Stage {
     const when = new Map(walk.order.map((id, i) => [id, i * gap]));
     const end = walk.order.length * gap;
     const c = state.config;
+    this.at = layout(c.l1.ways);
+    const { L1, BUS, FILTER, LLC, MEMORY } = this.at;
+    this.root.setAttribute("viewBox", `0 0 ${WIDTH} ${this.at.height}`);
     const cols = columns(state.masters.length);
     const focus = state.focus?.addr ?? null;
     const lit = (id) => when.has(id);
@@ -131,8 +141,15 @@ export class Stage {
     return s.length > fit ? `${s.slice(0, fit - 1)}…` : s;
   }
 
-  /** What a master is doing, in a few words. */
+  /** What a master is doing, in a few words: what it just finished, if
+      that is this step's news. */
   doing(m, state) {
+    const i = state.masters.indexOf(m);
+    const done = state.notes.find((n) => n.master === i && ["load_done", "store_done", "dma_read_done", "dma_write_done"].includes(n.kind));
+    if (done) {
+      const v = done.value != null && value(done.value);
+      return { load_done: `load ${hex(done.addr)}: got ${v}`, store_done: `store ${hex(done.addr)} ${v}: done`, dma_read_done: `read ${hex(done.addr)}: got ${v}, ...`, dma_write_done: `write ${hex(done.addr)}: done` }[done.kind];
+    }
     if (m.phase === "finished") return "done";
     const statement = (this.lines[m.line - 1] ?? "").split("#")[0].trim().split(/\s+/).slice(1).join(" ");
     if (m.blocked === "line") return `waits for ${hex(m.waits_for)}`;
@@ -143,37 +160,49 @@ export class Stage {
     return fresh && m.due > state.now + first ? `from tick ${m.due - first}: ${statement}` : statement;
   }
 
-  /** The ways of the set the step's line falls in, each with its MESI state. */
+  /** The ways of the set the step's line falls in: each way's line and its
+      MESI state, and the way a miss would take next. */
   l1(i, col, focus, state, box) {
+    const { L1 } = this.at;
     const shape = state.config.l1;
-    const set = focus === null ? null : (focus >> shape.offset_bits) & (shape.sets - 1);
+    // The address this L1 looked up in this step, if it did.
+    const look = state.notes.find((n) => n.master === i && (n.kind === "l1_hit" || n.kind === "l1_miss"));
+    const about = look?.addr ?? focus;
+    const set = about === null ? null : (about >>> shape.offset_bits) & (shape.sets - 1);
     const lines = state.l1s[i].filter((l) => l.set === set);
-    const cell = Math.min(30, (col.w - 28) / shape.ways);
-    const cells = [...Array(shape.ways).keys()].map((w) => {
+    const full = lines.length === shape.ways;
+    const shown = Math.min(shape.ways, ROWS);
+    const rows = [...Array(shown).keys()].map((w) => {
       const line = lines.find((l) => l.way === w);
-      const x = col.x + 14 + w * cell;
+      const y = L1.y + 30 + w * ROW;
       const st = line?.state ?? "invalid";
-      return svg("g", { class: `sw-way sw-${st}${line && line.addr === focus ? " sw-focus" : ""}` },
-        svg("rect", { x, y: L1.y + 32, width: cell - 3, height: 24, rx: 3 }),
-        cell >= 14 && text(x + (cell - 3) / 2, L1.y + 48, LETTERS[st], "sw-letter", "middle"));
+      return svg("g", { class: `sw-way sw-${st}${line && line.addr === state.focus?.addr ? " sw-focus" : ""}` },
+        svg("rect", { x: col.x + 14, y, width: 20, height: 16, rx: 3 }),
+        text(col.x + 24, y + 12, LETTERS[st], "sw-letter", "middle"),
+        text(col.x + 42, y + 12, line ? hex(line.addr) : "empty", line ? "sw-value" : "sw-rest"),
+        full && line?.next && text(col.x + col.w - 10, y + 12, "next out", "sw-rest", "end"));
     });
-    return box(`l1${i}`, "state", { x: col.x, y: L1.y, w: col.w, h: L1.h }, "L1", `L1 of ${state.masters[i].name}`,
-      text(col.x + col.w - 10, L1.y + 20, `${shape.bytes / 1024 >= 1 ? `${shape.bytes / 1024}K` : shape.bytes} ${shape.ways}-way`, "sw-rest", "end"),
-      set === null ? text(col.x + 14, L1.y + 48, "empty", "sw-rest") : cells,
-      set !== null && text(col.x + 14, L1.y + 72, `set ${set}`, "sw-rest"));
+    const more = shape.ways > ROWS && text(col.x + 14, L1.y + 30 + ROWS * ROW + 12, `${shape.ways - ROWS} more ways in the L1 tab`, "sw-rest");
+    const bottom = L1.y + L1.h - 10;
+    const cut = (a) => `tag ${hex(shape.offset_bits + shape.set_bits >= 32 ? 0 : a >>> (shape.offset_bits + shape.set_bits))}, set ${set}, offset ${a & ((1 << shape.offset_bits) - 1)}`;
+    const head = look ? text(col.x + col.w - 10, L1.y + 20, look.kind === "l1_hit" ? "hit" : look.request === "upgrade" ? "needs an upgrade" : "miss", look.kind === "l1_hit" ? "sw-value sw-hit" : "sw-value sw-miss", "end")
+      : text(col.x + col.w - 10, L1.y + 20, `${shape.bytes >= 1024 ? `${shape.bytes / 1024}K` : shape.bytes}, ${shape.ways}-way`, "sw-rest", "end");
+    return box(`l1${i}`, "state", { x: col.x, y: L1.y, w: col.w, h: L1.h }, "L1", `L1 of ${state.masters[i].name}`, head,
+      set === null ? text(col.x + 14, L1.y + 46, "empty", "sw-rest") : [rows, more, text(col.x + 14, bottom, this.clip(look ? cut(look.addr) : `set ${set}`, col.w - 24), "sw-rest")]);
   }
 
   llc(focus, state, box) {
+    const { LLC } = this.at;
     const shape = state.config.llc;
     const set = focus === null ? null : (focus >> shape.offset_bits) & (shape.sets - 1);
     const lines = state.llc.filter((l) => l.set === set);
-    const cell = Math.min(64, (LLC.w - 150) / shape.ways);
+    const cell = Math.min(72, (LLC.w - 150) / shape.ways);
     const cells = [...Array(shape.ways).keys()].map((w) => {
       const line = lines.find((l) => l.way === w);
       const x = LLC.x + 14 + w * cell;
       return svg("g", { class: `sw-way ${line ? (line.dirty ? "sw-dirty" : "sw-clean") : "sw-invalid"}${line && line.addr === focus ? " sw-focus" : ""}` },
         svg("rect", { x, y: LLC.y + 32, width: cell - 3, height: 24, rx: 3 }),
-        line && cell >= 40 && text(x + (cell - 3) / 2, LLC.y + 48, line.addr.toString(16).toUpperCase(), "sw-letter", "middle"));
+        line && cell >= 48 && text(x + (cell - 3) / 2, LLC.y + 48, hex(line.addr), "sw-letter", "middle"));
     });
     const c = state.config;
     return box("llc", "state", LLC, "Shared LLC", "Shared LLC",

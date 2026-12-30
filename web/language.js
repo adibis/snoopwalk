@@ -30,7 +30,7 @@ export const STATEMENTS = [
   ]],
 ];
 
-export const WRITING = "One statement a line. # starts a comment. A number may be hexadecimal after 0x, and a size may end in K. Memory is 256K, so addresses go up to 0x3FFFF.";
+export const WRITING = "One statement a line. # starts a comment. A number may be hexadecimal after 0x, and a size may end in K. Memory is 256K, so addresses go up to 0x3FFFF. It starts with every word holding its own address, so a load shows where its data came from.";
 
 const SETTINGS = new Set(STATEMENTS.at(-1)[2].map((s) => s.add.split(" ")[0]));
 const words = (line) => line.split("#")[0].trim().split(/\s+/).filter(Boolean);
