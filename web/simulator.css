@@ -204,7 +204,9 @@
 .sw h5 { margin: 0.5rem 0 1px; font: inherit; font-weight: 700; color: var(--mute); }
 .sw-translation h4 + h5 { margin-top: 0; }
 .sw-translation .sw-touched > .sw-row { box-shadow: inset 3px 0 var(--ink); color: var(--ink); font-weight: 700; }
-.sw-translation .sw-row > span:last-child { white-space: normal; text-align: right; }
+.sw-translation .sw-row > span:first-child { white-space: normal; }
+.sw-translation .sw-row > span:last-child { flex-shrink: 0; max-width: 60%; white-space: normal; text-align: right; }
+.sw-translation .sw-row > span:last-child:not(:has(s)) { white-space: nowrap; }
 .sw-about p { margin: 0; }
 .sw-try { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0.625rem; margin-bottom: 0.5rem; }
 .sw-try button { height: 1.625rem; padding: 0 0.625rem; }

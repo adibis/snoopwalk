@@ -3,7 +3,7 @@
 // The state behind the drawing, one structure at a time.
 
 import { el } from "./elements.js";
-import { cpuName, dirty, hex, holders, LETTERS, list, meaning, plural, POLICIES, PROTOCOLS, RACES, shape, STATES, STATUSES } from "./words.js";
+import { cpuName, decode, dirty, hex, holders, LETTERS, list, plural, POLICIES, PROTOCOLS, RACES, shape, STATES, STATUSES } from "./words.js";
 
 const empty = (text) => el("p", { class: "sw-empty" }, text);
 const heading = (title, hint) => el("h4", {}, title, hint && el("span", {}, hint));
@@ -189,10 +189,16 @@ function translation({ before, after }) {
   if (!t) return [empty("This run has no translation. Add translate on and a map, and the masters' addresses become virtual.")];
   const c = after.config;
   const read = new Set(after.notes.filter((n) => n.kind === "walk_read" || n.kind === "walk_step" || n.desc != null).map((n) => n.addr));
+  // The tab's short form of an entry; the caption gives the long one.
+  const brief = (d, level) => {
+    const e = decode(d, level);
+    if (!e.valid) return "not valid";
+    return `${e.table ? `level ${level + 1} table` : "page"} ${hex(e.out)}${e.readOnly ? ", read-only" : ""}`;
+  };
   const was = new Map((before.translation?.tables ?? []).flatMap((tb) => tb.entries.map((e) => [e.addr, e.desc])));
   const tables = t.tables.map((tb) => [
     el("h5", {}, `Level ${tb.level} table${t.own_io ? (tb.io ? ", the SMMU's" : ", the CPUs'") : ""} at ${hex(tb.addr)}`),
-    tb.entries.map((e) => el("div", { class: read.has(e.addr) ? "sw-touched" : "" }, row(`entry ${e.index}`, meaning(e.desc, tb.level), was.has(e.addr) ? meaning(was.get(e.addr), tb.level) : undefined))),
+    tb.entries.map((e) => el("div", { class: read.has(e.addr) ? "sw-touched" : "" }, row(`entry ${e.index}`, brief(e.desc, tb.level), was.has(e.addr) && was.get(e.addr) !== e.desc ? brief(was.get(e.addr), tb.level) : undefined))),
   ]);
   // A walk cache entry serves every address in the range its level spans.
   const SPANS = ["512G", "1G", "2M"];
@@ -200,7 +206,7 @@ function translation({ before, after }) {
   // invalidate its page, and stale after.
   const unit = (name, u, waiting) => [el("h5", {}, name),
     u.tlb.length === 0 ? row("TLB", "empty") : u.tlb.map((e) => row(`page ${hex(e.va)}`, `${hex(e.pa)}${e.read_only ? ", read-only" : ""}${e.current ? "" : waiting.includes(e.va) ? ", old" : ", stale"}${e.next ? ", next out" : ""}`, undefined, !e.current)),
-    u.walks.map((w) => row(`level ${w.level}, ${SPANS[w.level]} from ${hex(w.va)}`, `table ${hex(w.table)}`))];
+    u.walks.map((w) => row(`level ${w.level}, the ${SPANS[w.level]} at ${hex(w.va)}`, hex(w.table)))];
   const smmu = after.masters.some((m) => !m.cpu && m.translated);
   const pending = (list) => (list.length ? list.map(hex).join(", ") : "none");
   const walking = after.masters.filter((m) => m.walk);
