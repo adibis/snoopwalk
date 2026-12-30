@@ -1,0 +1,96 @@
+[
+  {
+    "name": "One cache",
+    "examples": [
+      {
+        "file": "address",
+        "title": "Where an address lands",
+        "summary": "One CPU, a 1K two-way L1, and three addresses that all want set 0.",
+        "watch": "The Address tab cuts each address into tag, set and offset. 0x0, 0x400 and 0x800 differ only in their tags, so they compete for set 0, which has two ways. When 0x800 arrives, the line used longer ago goes, and the last load misses.",
+        "try": [
+          { "say": "Use FIFO. It evicts the line filled first, 0x0, however recently it was used, so the last load hits.", "lines": { "l1 1K ways 2 lru": "l1 1K ways 2 fifo" } },
+          { "say": "Give the L1 four ways. All three lines fit in set 0, and nothing is evicted.", "lines": { "l1 1K ways 2 lru": "l1 1K ways 4 lru" } }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "Keeping copies in step",
+    "examples": [
+      {
+        "file": "sharing",
+        "title": "Two CPUs share a line",
+        "summary": "Exclusive, then Shared, then Modified in one L1 and gone from the other.",
+        "watch": "cpu0's copy starts Exclusive: nobody else has the line. cpu1's read snoops it down to Shared. cpu1's store needs an upgrade, which invalidates cpu0's copy. cpu0's next load snoops cpu1, whose Modified copy hands the 7 to the LLC.",
+        "try": [
+          { "say": "Let cpu0 store to the line while its copy is Exclusive. The store hits and sends no message at all.", "lines": { "cpu0 load 0x1000": "cpu0 load 0x1000\ncpu0 store 0x1000 3" } },
+          { "say": "Turn the snoop filter off. Every request snoops the other L1, even cpu0's first load, when cpu1 holds nothing.", "add": "filter off" }
+        ]
+      },
+      {
+        "file": "race",
+        "title": "Two stores, one line",
+        "summary": "Both CPUs hold the line Shared and store at the same tick. Only one upgrade can win.",
+        "watch": "Both L1s send an upgrade. cpu0's reaches the LLC first, and its snoop invalidates cpu1's copy while cpu1's upgrade is still waiting. When the LLC takes cpu1's upgrade, cpu1 no longer holds the line, so the LLC answers it as a read unique, with data.",
+        "try": [
+          { "say": "Let cpu1 store a little later. Its L1 has already lost the line, so it sends a read unique from the start.", "lines": { "cpu1 wait 100": "cpu1 wait 130" } }
+        ]
+      },
+      {
+        "file": "filter",
+        "title": "Four CPUs, one line",
+        "summary": "One CPU writes a line and three read it. The snoop filter decides who is asked.",
+        "watch": "cpu1's read snoops only cpu0, the one L1 the filter names. Once two L1s hold the line, both copies must be Shared and clean, so the later reads snoop nobody. The first tab counts the snoops.",
+        "try": [
+          { "say": "Turn the filter off. Every request, cpu0's first store too, snoops all three other L1s: 12 snoops instead of 1, and half of them find nothing.", "add": "filter off" }
+        ]
+      },
+      {
+        "file": "writeback",
+        "title": "A snoop meets a write back",
+        "summary": "cpu0 pushes out a Modified line just as cpu1 asks for it.",
+        "watch": "cpu1's read holds the line at the LLC. cpu0's write back for the same line arrives and has to wait. The snoop to cpu0 finds the line not in its L1 but in the write back, and takes the data from there. When the write back is finally taken, it has nothing left to write.",
+        "try": [
+          { "say": "Let cpu1 come later. The write back reaches the LLC first, and cpu1's read finds the 3 in the LLC with no snoop.", "lines": { "cpu1 wait 37": "cpu1 wait 60" } }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "DMA engines",
+    "examples": [
+      {
+        "file": "dma-read",
+        "title": "A DMA read finds dirty data",
+        "summary": "A CPU writes a buffer; a DMA engine with no cache reads it.",
+        "watch": "Both lines are Modified in cpu0's L1, and memory is out of date. The filter names cpu0, so each DMA read snoops it. The data comes from the L1, and cpu0 keeps its Modified copy.",
+        "try": [
+          { "say": "Let cpu0 load instead of store. Its copies are Exclusive and clean, but the filter cannot tell, so cpu0 is still snooped.", "lines": { "cpu0 store 0x2000 11": "cpu0 load 0x2000", "cpu0 store 0x2040 22": "cpu0 load 0x2040" } }
+        ]
+      },
+      {
+        "file": "dma-write",
+        "title": "A DMA write lands under the CPUs",
+        "summary": "Two CPUs hold copies of a buffer when a DMA engine writes it.",
+        "watch": "Before each line is written, every cached copy is invalidated, and a Modified one is thrown away: the DMA write replaces the whole line. The data goes to memory, so cpu1's load afterwards misses in the LLC.",
+        "try": [
+          { "say": "Leave DMA writes in the LLC. cpu1's load hits there and finishes sooner.", "lines": { "dma_writes memory": "dma_writes llc" } }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "A shared LLC",
+    "examples": [
+      {
+        "file": "inclusion",
+        "title": "Streaming evicts a neighbour",
+        "summary": "cpu1 streams through the LLC, and cpu0's lines go with it.",
+        "watch": "cpu1 never touches 0x0 or 0x40. But the LLC is inclusive: when its sets fill with cpu1's lines, it evicts cpu0's, and has to pull them out of cpu0's L1 too. cpu0's last two loads miss.",
+        "try": [
+          { "say": "Make the LLC not inclusive. Evicting a line no longer reaches into the L1s, and cpu0's last two loads hit.", "lines": { "inclusive on": "inclusive off" } }
+        ]
+      }
+    ]
+  }
+]

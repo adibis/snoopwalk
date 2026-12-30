@@ -78,6 +78,7 @@ run 'formatting' zig fmt --check build.zig src tests
 run 'unit tests' zig build test
 run 'build' zig build
 run 'wasm smoke test' zig build smoke
+run 'examples' zig build story
 
 if (( errors > 0 )); then
     echo "$errors FAIL, do not commit"

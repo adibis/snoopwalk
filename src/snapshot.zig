@@ -84,7 +84,13 @@ pub fn write(session: *Session, out: *std.Io.Writer) Json.Error!void {
     // The line the step was about, as memory holds it and as it should be.
     try j.objectField("focus");
     if (s.trace.len > 0) {
-        const line = s.lineOf(s.trace.notes[0].addr);
+        // A back-invalidation is the news of its step, not the line that
+        // caused it.
+        var about = s.trace.notes[0].addr;
+        for (s.trace.slice()) |n| {
+            if (n.kind == .back_invalidate) about = n.addr;
+        }
+        const line = s.lineOf(about);
         try j.beginObject();
         try field(&j, "addr", line);
         try j.objectField("memory");

@@ -398,7 +398,7 @@ pub const System = struct {
     }
 
     /// Takes the line at the LLC, or joins the wait for it.
-    fn hold(s: *System, m: u8, line: u32) bool {
+    fn hold(s: *System, m: u8, line: u32, request: Request) bool {
         const mm = &s.masters[m];
         if (mm.owns != null and mm.owns.? == line) return true;
         if (s.busy(line, m)) |other| {
@@ -406,7 +406,7 @@ pub const System = struct {
             mm.since = s.now;
             mm.counters.waits += 1;
             mm.waits_for = line;
-            s.note(.{ .kind = .waits, .master = m, .target = other, .addr = line });
+            s.note(.{ .kind = .waits, .master = m, .target = other, .addr = line, .request = request });
             return false;
         }
         mm.owns = line;
@@ -444,7 +444,7 @@ pub const System = struct {
     fn victimArrives(s: *System, m: u8) void {
         const mm = &s.masters[m];
         const v = &mm.victim.?;
-        if (!s.hold(m, v.addr)) return;
+        if (!s.hold(m, v.addr, if (v.state == .modified) .write_back else .evict)) return;
         const bit = @as(u8, 1) << @intCast(m);
         if (v.taken) {
             s.totals.stale_write_backs += 1;
@@ -475,7 +475,7 @@ pub const System = struct {
     fn requestArrives(s: *System, m: u8) void {
         const mm = &s.masters[m];
         const line = s.lineOf(mm.addr);
-        if (!s.hold(m, line)) return;
+        if (!s.hold(m, line, mm.request)) return;
         s.note(.{ .kind = .accepted, .master = m, .addr = line, .request = mm.request });
         mm.phase = .home;
         mm.due = s.now + s.config.latency.llc;
@@ -764,7 +764,7 @@ pub const System = struct {
                 l1.fill(slot, line, to, mm.data[0..n]);
                 bits.* = if (mm.request == .read_unique) own else bits.* | own;
             }
-            s.note(.{ .kind = .fill, .master = m, .addr = line, .set = slot.set, .way = slot.way, .from = from, .to = to, .request = mm.request, .dirty = mm.request != .upgrade });
+            s.note(.{ .kind = .fill, .master = m, .addr = line, .set = slot.set, .way = slot.way, .from = from, .to = to, .request = mm.request });
             s.complete(m, slot);
         } else if (mm.request == .dma_read) {
             const w = s.work[mm.work.?];

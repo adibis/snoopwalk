@@ -1,0 +1,33 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MIT -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Snoopwalk, a memory-system simulator</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="simulator.css">
+<style>
+  html { font-size: clamp(100%, calc(100% + (100vw - 1536px) * .0052), 175%); }
+  body { margin: 0; background: #fff; }
+  .dark body { background: #0f1117; }
+</style>
+</head>
+<body>
+<main id="simulator">Loading the simulator…</main>
+<script type="module">
+  import { mount } from "./simulator.js";
+  const dark = matchMedia("(prefers-color-scheme: dark)");
+  const follow = () => document.documentElement.classList.toggle("dark", dark.matches);
+  dark.addEventListener("change", follow);
+  follow();
+  const root = document.getElementById("simulator");
+  mount(root, {
+    base: document.baseURI,
+    // A page with analytics passes events on; this one sends nothing unless
+    // the page that serves it has loaded gtag.
+    onEvent: (name, details) => window.gtag?.("event", name, details),
+  }).catch((error) => { root.textContent = `The simulator did not start: ${error.message}.`; });
+</script>
+</body>
+</html>

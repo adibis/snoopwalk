@@ -8,7 +8,7 @@ The name is the two things it shows: a cache being snooped, and a page table
 being walked.
 
 This file says what the model contains and why. The README says how to run
-it; `docs/language.md` will be the reference for programs.
+it, and the page's Guide lists every statement a program can use.
 
 ## What a reader should be able to see
 
@@ -44,7 +44,7 @@ visible is out.
                   memory
 ```
 
-- **Masters.** 2 to 8, of which 1 to 4 are CPUs and the rest DMA engines.
+- **Masters.** Up to 8, of which 1 to 4 are CPUs and the rest DMA engines.
   Each master has at most one request outstanding and runs its own lines of
   the program in order. Different masters run at the same time, so their
   requests can race.
@@ -63,7 +63,10 @@ visible is out.
 - **Snoop filter.** The LLC records, for each line, which L1s may hold it.
   With the filter on, a request snoops only those; with it off, every
   request snoops every other L1. The count of snoops is the visible
-  difference.
+  difference. The filter is exact and covers all of memory, so it never
+  evicts; a filter with its own capacity is a later candidate. It also
+  knows that two or more holders can only both be Shared, so a read of
+  such a line snoops nobody.
 - **Inclusion.** Inclusive (every line in an L1 is also in the LLC) or not.
   An inclusive LLC that evicts a line has to remove it from every L1 that
   holds it, a back-invalidation, which is how one master's streaming evicts
