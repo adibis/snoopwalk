@@ -24,6 +24,9 @@ const notes = (states) => states.flatMap((s) => s.notes);
 const kinds = (states, kind) => notes(states).filter((n) => n.kind === kind);
 /** The last L1 lookup by a CPU: a hit or a miss. */
 const lastLookup = (states, cpu) => notes(states).filter((n) => n.master === cpu && (n.kind === "l1_hit" || n.kind === "l1_miss")).at(-1).kind;
+/** The physical line the last DMA read came from, and its first word. */
+const lastRead = (states) => kinds(states, "dma_read_done").at(-1);
+const walkSnoops = (states) => kinds(states, "snoop").filter((n) => n.level != null);
 
 /** What each example and its suggestions claim, held against the runs. */
 const CLAIMS = {
@@ -38,6 +41,14 @@ const CLAIMS = {
   moesi: [(s) => results(s)["data sent from L1 to L1"] === 2 && kinds(s, "snoop").some((n) => n.from === "modified" && n.to === "owned"), (s) => results(s)["data sent from L1 to L1"] === 0 && kinds(s, "snoop").some((n) => n.from === "modified" && n.to === "shared")],
   mesif: [(s) => results(s)["memory reads"] === 2 && kinds(s, "fill").some((n) => n.master === 2 && n.to === "forward"), (s) => results(s)["memory reads"] === 3],
   "no-llc": [(s) => results(s)["memory writes"] === 0 && results(s)["memory reads"] === 1 && results(s)["LLC misses"] === 0, (s) => results(s)["memory writes"] === 1 && results(s)["memory reads"] === 2],
+  walk: [(s) => results(s)["table reads"] === 4 && results(s)["TLB hits"] === 1 && kinds(s, "l1_victim").length === 0, (s) => results(s)["table reads"] === 5 && kinds(s, "walk_cache_hit").length === 1, (s) => results(s)["table reads"] === 4 && kinds(s, "l1_victim").length > 0],
+  "walk-cache": [(s) => results(s)["table reads"] === 9, (s) => results(s)["table reads"] === 16],
+  "shared-walks": [(s) => results(s)["memory reads"] === 5 && walkSnoops(s).length === 1, (s) => results(s)["memory reads"] > 5],
+  "dma-smmu": [(s) => walkSnoops(s).some((n) => n.target === 0) && kinds(s, "dma_read_done").map((n) => n.value).join() === "11,22", (s) => walkSnoops(s).length === 0 && kinds(s, "dma_read_done").map((n) => n.value).join() === "11,22"],
+  remap: [(s) => lastRead(s).addr === 0x9000 && walkSnoops(s).some((n) => n.level === 3 && n.from === "modified"), (s) => lastRead(s).addr === 0x8000 && results(s)["old translations used"] >= 1],
+  forgotten: [(s) => lastRead(s).addr === 0x8000 && results(s)["old translations used"] === 1 && results(s)["used after their invalidate"] === 0, (s) => lastRead(s).addr === 0x9000 && lastRead(s).value === 7 && results(s)["old translations used"] === 0],
+  faults: [(s) => results(s).faults === 3 && s.at(-1).translation.events.length === 1, (s) => results(s).faults === 1 && s.at(-1).translation.events.length === 0],
+  "walk-race": [(s) => results(s)["used after their invalidate"] >= 1 && lastRead(s).addr === 0x8000, (s) => results(s)["used after their invalidate"] === 0 && kinds(s, "drain_waits").length >= 1 && lastRead(s).addr === 0x9000, (s) => results(s)["walks done again"] === 1 && lastRead(s).addr === 0x9000],
   inclusion: [(s) => results(s)["back-invalidations"] === 2 && lastLookup(s, 0) === "l1_miss", (s) => results(s)["back-invalidations"] === 0 && lastLookup(s, 0) === "l1_hit"],
 };
 
@@ -87,7 +98,8 @@ for (const group of groups) {
 // Every statement the guide offers runs, added to an empty program.
 for (const [, , list] of STATEMENTS) {
   for (const s of list) {
-    const base = s.add.startsWith("dma") ? "dmas 1" : "";
+    const translating = STATEMENTS.find(([name]) => name === "Translation")[2].includes(s);
+    const base = translating ? "translate on\nmap 0x401000 0x5000\ndmas 1" : s.add.startsWith("dma") ? "dmas 1" : "";
     const { text } = addStatement(base, s.add);
     const end = engine.record(text).at(-1);
     assert.equal(end.status, "done", `${s.add}: ${end.message}`);

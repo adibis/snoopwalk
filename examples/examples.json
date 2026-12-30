@@ -138,5 +138,85 @@
         ]
       }
     ]
+  },
+  {
+    "name": "Translation",
+    "blurb": "Virtual addresses, the MMUs and the SMMU that translate them, and page tables that live in the same caches as everything else.",
+    "examples": [
+      {
+        "file": "walk",
+        "title": "A first walk",
+        "summary": "One CPU reads a virtual address with an empty TLB.",
+        "watch": "The TLB misses, so the MMU reads one table entry per level, from the level 0 table at the top of memory down to the page. Each read is a load through cpu0's L1, and each misses there and in the LLC. The Translation tab shows the entries it reads. The second load is in the same page: a TLB hit, and no walk.",
+        "try": [
+          { "say": "Load the next page as well. The walk cache holds the upper levels, so its walk reads one entry, not four.", "lines": { "map 0x400000 0x8000": "map 0x400000 0x8000\nmap 0x401000 0x9000" }, "add": "cpu0 load 0x401000" },
+          { "say": "Use the default caches, a 1K L1 and an 8K LLC. Every table and the page begin on a 4K boundary, so their lines all fall in set 0 and push each other out during the walk.", "lines": { "l1 4K ways 8": null, "llc 16K ways 8": null } }
+        ]
+      },
+      {
+        "file": "walk-cache",
+        "title": "The walk cache",
+        "summary": "Three neighbouring pages and one far away, each read once.",
+        "watch": "The first walk reads four entries and leaves the three upper ones in the walk cache. The next two pages share the same level 3 table, so their walks start there: one read each. The far page shares only the level 0 entry, so its walk starts at level 1.",
+        "try": [
+          { "say": "Turn the walk cache off. Every walk reads all four levels: 16 table reads in place of 9.", "add": "walk_cache 0" }
+        ]
+      },
+      {
+        "file": "shared-walks",
+        "title": "Walks share the caches",
+        "summary": "Two CPUs read the same virtual page, one after the other.",
+        "watch": "The tables are memory like any other. cpu0's walk brings their lines into the LLC, so cpu1's walk hits there for every level and never waits for memory. Its read of the level 3 entry snoops cpu0, whose copy is Exclusive.",
+        "try": [
+          { "say": "Give the LLC four ways. Every table and the page start on a 4K boundary, so all five lines want set 0: the LLC evicts table lines, and cpu1's walk goes to memory for them.", "lines": { "llc 8K ways 8": "llc 8K ways 4" } }
+        ]
+      },
+      {
+        "file": "dma-smmu",
+        "title": "DMA through the SMMU",
+        "summary": "A CPU writes a buffer at a virtual address, and a DMA engine reads it.",
+        "watch": "The SMMU translates the DMA engine's virtual address with the CPUs' own tables, and its walk reads are DMA reads at the LLC. cpu0's walk left the level 3 table's line Exclusive in its L1, so the SMMU's read of that entry snoops cpu0. Then each line of data comes from cpu0's Modified copy, as in the untranslated DMA read.",
+        "try": [
+          { "say": "Give the SMMU its own tables with iomap. They hold the same mapping, but cpu0 has never read them, so the SMMU's walk snoops nobody.", "add": "iomap 0x400000 0x8000" }
+        ]
+      },
+      {
+        "file": "remap",
+        "title": "The SMMU snoops a table entry",
+        "summary": "cpu0 points a page somewhere new, and a DMA engine reads it after.",
+        "watch": "A remap is a store to the level 3 entry, and the entry's line stays Modified in cpu0's L1. When the SMMU walks, its read of that entry is snooped out of cpu0's L1, so it sees the new page, 0x9000, though memory still holds the old entry.",
+        "try": [
+          { "say": "Let the DMA engine read before the remap too. The SMMU's TLB then holds the old page, and the second read uses it without a walk: no invalidate told the SMMU.", "lines": { "cpu0 remap 0x400000 0x9000": "cpu0 wait 200\ncpu0 remap 0x400000 0x9000", "dma0 wait 200": "dma0 read 0x400000 64\ndma0 wait 300" } }
+        ]
+      },
+      {
+        "file": "forgotten",
+        "title": "A forgotten invalidate",
+        "summary": "cpu0 moves a buffer to a new page and tells only the CPUs.",
+        "watch": "Both TLBs hold 0x400000's old mapping. cpu0 remaps it and issues a TLBI, which reaches every CPU's MMU but not the SMMU. cpu0's store goes to the new page; the DMA engine's read, through the SMMU's old entry, reads the old one. The SMMU is allowed to: nothing told it.",
+        "try": [
+          { "say": "Invalidate the SMMU as well, with CMD_TLBI and CMD_SYNC. Its next read walks again and gets the new page and the 7.", "lines": { "cpu0 tlbi 0x400000": "cpu0 tlbi 0x400000\ncpu0 smmu_tlbi 0x400000" } }
+        ]
+      },
+      {
+        "file": "faults",
+        "title": "Faults",
+        "summary": "An address with no mapping, and writes to a read-only page.",
+        "watch": "cpu0's first load walks to a level 3 entry that is not valid, and faults. Its store reaches a read-only page and faults too; the load after it is allowed. The SMMU aborts the DMA engine's write the same way, and records an event in its queue, which the Translation tab lists.",
+        "try": [
+          { "say": "Map the page read-write. The store and the DMA write go through; only the unmapped load faults.", "lines": { "map 0x400000 0x8000 ro": "map 0x400000 0x8000" } }
+        ]
+      },
+      {
+        "file": "walk-race",
+        "title": "A walk races an invalidate",
+        "summary": "The SMMU's walk reads the old entry, and an invalidate completes before its translation lands.",
+        "watch": "The walk reads the level 3 entry while it still says 0x8000. Before the walk's translation reaches the TLB, cpu0 remaps the page and the SMMU runs CMD_TLBI and CMD_SYNC, which finds nothing to remove. With walk_race broken the late fill lands anyway, and the next read uses a translation that should be gone.",
+        "try": [
+          { "say": "Use drain. The invalidate waits for the walk to fill, then removes its entry, and CMD_SYNC completes after that. The next read walks again and gets 0x9000.", "lines": { "walk_race broken": "walk_race drain" } },
+          { "say": "Use epoch. CMD_SYNC completes at once, and the walk's fill, which began before the invalidate, is thrown away and the walk done again.", "lines": { "walk_race broken": "walk_race epoch" } }
+        ]
+      }
+    ]
   }
 ]

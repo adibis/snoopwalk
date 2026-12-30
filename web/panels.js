@@ -3,7 +3,7 @@
 // The state behind the drawing, one structure at a time.
 
 import { el } from "./elements.js";
-import { cpuName, dirty, hex, holders, LETTERS, list, plural, POLICIES, PROTOCOLS, shape, STATES, STATUSES } from "./words.js";
+import { cpuName, dirty, hex, holders, LETTERS, list, meaning, plural, POLICIES, PROTOCOLS, RACES, shape, STATES, STATUSES } from "./words.js";
 
 const empty = (text) => el("p", { class: "sw-empty" }, text);
 const heading = (title, hint) => el("h4", {}, title, hint && el("span", {}, hint));
@@ -38,6 +38,13 @@ export function results(states) {
     "waits at the LLC": sum("waits"),
     "upgrades that lost": t.upgrades_lost,
     "write backs too late": t.stale_write_backs,
+    "TLB hits": t.tlb_hits,
+    "TLB misses": t.tlb_misses,
+    "table reads": t.walk_reads,
+    "faults": t.faults,
+    "walks done again": t.walks_dropped,
+    "old translations used": t.outdated,
+    "used after their invalidate": t.stale,
   };
 }
 
@@ -175,15 +182,51 @@ function llc({ after, rows }) {
   return [heading("Shared LLC", `${shape(s)}, ${c.inclusive ? "inclusive" : "not inclusive"}; after each line, the L1s that hold it`), grid(after.llc, s, touched, cell, rows)];
 }
 
+/** The page tables, what each TLB and walk cache holds, and what software
+    has yet to invalidate. */
+function translation({ before, after }) {
+  const t = after.translation;
+  if (!t) return [empty("This run has no translation. Add translate on and a map, and the masters' addresses become virtual.")];
+  const c = after.config;
+  const read = new Set(after.notes.filter((n) => n.kind === "walk_read" || n.kind === "walk_step" || n.desc != null).map((n) => n.addr));
+  const was = new Map((before.translation?.tables ?? []).flatMap((tb) => tb.entries.map((e) => [e.addr, e.desc])));
+  const tables = t.tables.map((tb) => [
+    el("h5", {}, `Level ${tb.level} table${t.own_io ? (tb.io ? ", the SMMU's" : ", the CPUs'") : ""} at ${hex(tb.addr)}`),
+    tb.entries.map((e) => el("div", { class: read.has(e.addr) ? "sw-touched" : "" }, row(`entry ${e.index}`, meaning(e.desc, tb.level), was.has(e.addr) ? meaning(was.get(e.addr), tb.level) : undefined))),
+  ]);
+  // A walk cache entry serves every address in the range its level spans.
+  const SPANS = ["512G", "1G", "2M"];
+  // An entry the tables no longer give is old while software has yet to
+  // invalidate its page, and stale after.
+  const unit = (name, u, waiting) => [el("h5", {}, name),
+    u.tlb.length === 0 ? row("TLB", "empty") : u.tlb.map((e) => row(`page ${hex(e.va)}`, `${hex(e.pa)}${e.read_only ? ", read-only" : ""}${e.current ? "" : waiting.includes(e.va) ? ", old" : ", stale"}${e.next ? ", next out" : ""}`, undefined, !e.current)),
+    u.walks.map((w) => row(`level ${w.level}, ${SPANS[w.level]} from ${hex(w.va)}`, `table ${hex(w.table)}`))];
+  const smmu = after.masters.some((m) => !m.cpu && m.translated);
+  const pending = (list) => (list.length ? list.map(hex).join(", ") : "none");
+  const walking = after.masters.filter((m) => m.walk);
+  // The element helper flattens a few levels; these lists nest deeper.
+  return [el("div", { class: "sw-columns sw-translation" },
+    column("Page tables", "as the latest data has them", tables.flat(Infinity)),
+    column("TLBs and walk caches", `${c.tlb} and ${c.walk_cache} entries each`,
+      [after.masters.map((m, i) => m.cpu && unit(`${m.name}'s MMU`, t.mmus[i], t.pending.cpus)), smmu && unit("SMMU", t.smmu, t.pending.smmu)].flat(Infinity)),
+    column("Software's view", null,
+      row("remapped, CPUs not yet told", pending(t.pending.cpus)),
+      smmu && row("remapped, SMMU not yet told", pending(t.pending.smmu)),
+      row("walk race", RACES[c.walk_race]),
+      walking.map((m) => row(`${m.name}'s walk`, `${hex(m.va)}, level ${m.walk.level}`)),
+      [smmu && [el("h5", {}, "SMMU event queue"), t.events.length === 0 ? row("events", "none") : t.events.map((e, k) => row(`${k}: ${after.masters[e.master].name}`, `${hex(e.va)}, ${e.fault === "permission" ? "permission fault" : `translation fault at level ${e.level}`}`, undefined, true))]].flat(Infinity)))];
+}
+
 function counters({ before, after }) {
-  const names = ["hits", "misses", "upgrades", "write_backs", "snooped", "snooped_empty", "back_invalidated", "waits"];
-  const says = { hits: "L1 hits", misses: "L1 misses", upgrades: "upgrades", write_backs: "write backs", snooped: "snoops received", snooped_empty: "found nothing", back_invalidated: "back-invalidated", waits: "waits at the LLC" };
+  const names = ["hits", "misses", "upgrades", "write_backs", "snooped", "snooped_empty", "back_invalidated", "waits", ...(after.config.translate ? ["tlb_hits", "tlb_misses", "walk_reads", "faults"] : [])];
+  const says = { hits: "L1 hits", misses: "L1 misses", upgrades: "upgrades", write_backs: "write backs", snooped: "snoops received", snooped_empty: "found nothing", back_invalidated: "back-invalidated", waits: "waits at the LLC", tlb_hits: "TLB hits", tlb_misses: "TLB misses", walk_reads: "table reads", faults: "faults" };
   return [el("table", { class: "sw-counts" },
     el("thead", {}, el("tr", {}, el("th", {}, ""), after.masters.map((m) => el("th", {}, m.name)))),
     el("tbody", {}, names.map((k) => el("tr", {}, el("th", {}, says[k]), after.masters.map((m, i) => {
       const was = before.masters[i].counters[k];
       const now = m.counters[k];
-      return el("td", { class: now !== was ? "sw-changed" : "" }, m.cpu || ["waits"].includes(k) ? String(now) : "");
+      const shown = m.cpu || ["waits", "faults"].includes(k) || (m.translated && k.startsWith("tlb_")) || (m.translated && k === "walk_reads");
+      return el("td", { class: now !== was ? "sw-changed" : "" }, shown ? String(now) : "");
     })))))];
 }
 
@@ -193,6 +236,7 @@ export const PANELS = {
   Address: { draw: address, name: "Address" },
   L1: { draw: l1, perCpu: true },
   LLC: { draw: llc },
+  Translation: { draw: translation, translate: true },
   Counters: { draw: counters },
 };
 

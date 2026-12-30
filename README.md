@@ -5,9 +5,10 @@ WebAssembly: CPUs and DMA engines sharing a last-level cache, the coherence
 protocol that keeps their copies in step, and the address translation in
 front of it. It is the companion to [chipdv.io](https://chipdv.io).
 
-Its first stage, caches and coherence, is in place: up to four CPUs with
-L1s running MSI, MESI, MOESI or MESIF and up to seven DMA engines, sharing
-an LLC with a snoop filter.
+Up to four CPUs with L1s running MSI, MESI, MOESI or MESIF and up to seven
+DMA engines share an LLC with a snoop filter. With translation on, each CPU
+has an MMU and the DMA engines share an SMMU, walking page tables that live
+in the same memory, so a walk's reads go through the same caches as data.
 [docs/design.md](docs/design.md) says what it models, what comes next, and
 what it leaves out.
 

@@ -12,7 +12,7 @@ const START = [
   ["Choose or write a program", "The list at the top left holds examples. The program itself is at the bottom left, and you can type in it: the run follows as you type."],
   ["Add a statement", "Press Add a line above the program, and then Add beside a statement."],
   ["Step", "One thing happens at one place, and the sentence at the top says what. The right and left arrow keys step too."],
-  ["Jump", "On to the next thing of note: a snoop that changes a copy, a back-invalidation, a race, a wait at the LLC."],
+  ["Jump", "On to the next thing of note: a snoop that changes a copy, a back-invalidation, a race, a wait at the LLC, a TLB miss, a fault or an invalidate."],
   ["Run", "Plays the steps."],
   ["The slider", "Goes to any step. Its tall marks are the steps of note."],
   ["See inside", "Click a block for its state in the tabs below. The tabs follow the steps until you choose one yourself; Pinned × lets them follow again."],
@@ -21,6 +21,7 @@ const TRY = [
   ["Count the snoops", "In Four CPUs, one line, apply filter off and compare the snoops in the first tab."],
   ["Compare the protocols", "In any example, the first tab's last column runs the program under MSI, MESI, MOESI and MESIF. Or change the protocol line yourself and watch which states appear."],
   ["Change the policy", "In Streaming evicts a neighbour, change lru to fifo or plru on the llc line."],
+  ["Follow a walk", "In A first walk, open the Translation tab and step: the entry each read finds is marked, and the L1 and LLC fill with table lines."],
 ];
 
 const way = (className, letter) => svg("g", { class: `sw-way ${className}` }, svg("rect", { x: 26, y: 6, width: 28, height: 24, rx: 3 }), svg("text", { x: 40, y: 22, class: "sw-letter", "text-anchor": "middle" }, letter));

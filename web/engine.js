@@ -2,7 +2,7 @@
 
 // The module, with its buffers turned into text and objects.
 
-const INTERFACE_VERSION = 2;
+const INTERFACE_VERSION = 3;
 // Far beyond any run worth stepping through, and little enough to keep.
 export const MAX_STEPS = 4000;
 

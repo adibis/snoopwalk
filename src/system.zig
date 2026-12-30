@@ -514,24 +514,28 @@ pub const System = struct {
         const g = l1.geo;
         const set = g.set(mm.addr);
         const storing = s.cpuWrites(m);
+        // The virtual address behind a translated access or a remap, for the
+        // page to show beside the physical one.
+        const op = s.work[mm.work.?].op;
+        const va: ?u64 = if (mm.walk == null and (op == .remap or s.translated(m))) mm.va else null;
         if (l1.find(mm.addr)) |slot| {
             const st = l1.state(slot);
             if (!storing or st.writable()) {
                 l1.use(slot);
                 mm.counters.hits += 1;
                 const to: LineState = if (storing) .modified else st;
-                s.note(.{ .kind = .l1_hit, .master = m, .addr = mm.addr, .set = set, .way = slot.way, .from = st, .to = to });
+                s.note(.{ .kind = .l1_hit, .master = m, .addr = mm.addr, .va = va, .set = set, .way = slot.way, .from = st, .to = to });
                 l1.setState(slot, to);
                 if (s.complete(m, slot)) |d| return s.walked(m, d);
                 return s.finish(m);
             }
             mm.request = .upgrade;
             mm.counters.upgrades += 1;
-            s.note(.{ .kind = .l1_miss, .master = m, .addr = mm.addr, .set = set, .way = slot.way, .from = st, .request = .upgrade });
+            s.note(.{ .kind = .l1_miss, .master = m, .addr = mm.addr, .va = va, .set = set, .way = slot.way, .from = st, .request = .upgrade });
         } else {
             mm.request = if (storing) .read_unique else .read_shared;
             mm.counters.misses += 1;
-            s.note(.{ .kind = .l1_miss, .master = m, .addr = mm.addr, .set = set, .from = .invalid, .request = mm.request });
+            s.note(.{ .kind = .l1_miss, .master = m, .addr = mm.addr, .va = va, .set = set, .from = .invalid, .request = mm.request });
             const slot = l1.place(mm.addr);
             const st = l1.state(slot);
             if (st.valid()) {
@@ -1061,7 +1065,7 @@ pub const System = struct {
     // Translation.
 
     /// Whether a master's addresses are virtual.
-    fn translated(s: *const System, m: u8) bool {
+    pub fn translated(s: *const System, m: u8) bool {
         if (!s.config.translate) return false;
         return s.isCpu(m) or s.config.bypass & (@as(u8, 1) << @intCast(m)) == 0;
     }
@@ -1234,8 +1238,7 @@ pub const System = struct {
     /// Whether a translation agrees with the tables as they stand. One that
     /// does not is allowed until an invalidate for its page has completed.
     fn judge(s: *System, d: Domain, va: u64, pa: u32, read_only: bool) enum { ok, outdated, stale } {
-        const now = translation.lookup(&s.latest, s.rootOf(d), va);
-        if (now.valid and now.pa == pa and now.read_only == read_only) return .ok;
+        if (s.agrees(d, va, pa, read_only)) return .ok;
         if (s.isPending(d, va)) {
             s.totals.outdated += 1;
             return .outdated;
@@ -1256,6 +1259,12 @@ pub const System = struct {
         if (s.isPending(d, va)) return;
         s.pending[i][s.pending_len[i]] = translation.pageOf(va);
         s.pending_len[i] += 1;
+    }
+
+    /// Whether the tables, as they stand, give this translation.
+    pub fn agrees(s: *const System, d: Domain, va: u64, pa: u32, read_only: bool) bool {
+        const now = translation.lookup(&s.latest, s.rootOf(d), va);
+        return now.valid and now.pa == pa and now.read_only == read_only;
     }
 
     pub fn isPending(s: *const System, d: Domain, va: u64) bool {

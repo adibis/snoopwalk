@@ -2,7 +2,7 @@
 
 Snoopwalk is a step-by-step model of an SoC memory system: several masters
 sharing one last-level cache, the coherence protocol that keeps their copies
-in step, and, later, the address translation in front of it. It is the
+in step, and the address translation in front of it. It is the
 companion to [chipdv.io](https://chipdv.io), the way Verboce is to rnic.io.
 The name is the two things it shows: a cache being snooped, and a page table
 being walked.
@@ -31,6 +31,10 @@ visible is out.
    L1s too.
 6. Races that only exist because there is more than one master: two stores
    to one shared line, a write-back crossing a snoop.
+7. What translation costs and where it meets the caches: a walk's reads
+   going through the same L1s and LLC as data, an SMMU walk snooping a
+   table entry out of a CPU's cache, a TLB holding a mapping software has
+   changed, and a walk that an invalidate overtakes.
 
 ## The system
 
@@ -125,6 +129,60 @@ the line first, arrives at the LLC from an L1 that no longer holds the line.
 The LLC answers it as a read unique. That case is one of the reasons the
 model exists, so it is shown rather than hidden.
 
+## Translation
+
+`translate on` makes every address in the program virtual. Each CPU has an
+MMU, a TLB and a walk cache; the DMA engines share one SMMU with its own
+TLB and walk cache, and a DMA engine named in `bypass` keeps physical
+addresses.
+
+```
+ cpu0 ... cpu3            dma0 ...
+  |         |               |
+ MMU       MMU     SMMU (one, for every DMA engine)
+  |         |               |
+ L1        L1               |
+  |         |               |
+ ======== interconnect, shared LLC, memory (the tables live here) ========
+```
+
+- **Tables.** Arm's layout with a 4K granule: four levels, 48-bit virtual
+  addresses, 8-byte descriptors carrying valid, table or page, read-only,
+  the access flag and the output address. The program's `map` statements
+  build them into memory before the run, from 0x3F000 downwards, a page per
+  table. The SMMU uses the CPUs' tables, as with shared virtual
+  addressing, unless the program gives it its own with `iomap`.
+- **Walks are memory reads.** A CPU's walk reads each entry through its own
+  L1, as a load. The SMMU's walk reads each entry as a DMA read at the LLC,
+  so it snoops like any DMA read: an entry a CPU has just written is
+  fetched from that CPU's L1. Every walk read is checked against the latest
+  data, like a load.
+- **TLB and walk cache.** Fully associative, least recently used, 0 to 16
+  entries each. The TLB holds finished translations, a page each; the walk
+  cache holds entries from levels 0 to 2, so a nearby page's walk starts
+  lower down. No negative entries: a fault is walked again next time.
+- **Faults.** An entry that is not valid, or a write to a read-only page.
+  A CPU takes the fault and goes on with its next statement. The SMMU aborts
+  the DMA transfer and records an event in its queue.
+- **Changing a mapping.** `remap` and `unmap` store a new level 3 entry
+  through the CPU's L1. No TLB notices: the hardware does not snoop
+  translation caches. `tlbi` invalidates by address in every CPU's TLB and
+  walk cache and waits, as TLBI VAE1IS and DSB do; it does not reach the
+  SMMU, as when the SMMU does not take part in broadcast maintenance.
+  `smmu_tlbi` is CMD_TLBI_NH_VA and CMD_SYNC.
+- **The walk race.** A walk that read an entry before a remap can fill its
+  TLB after the invalidate ran. `latency fill` sets the time from a walk's
+  last read to its fill, the window a test would hold open. `walk_race`
+  picks what closes it: `broken` (nothing), `drain` (the invalidate waits
+  for walks in flight and holds new ones back) or `epoch` (each walk
+  carries the count of invalidates at its start, and a fill with an old
+  count is dropped and the walk done again).
+- **The rule the check enforces.** A translation the tables no longer give
+  may be used until an invalidate for its page has completed in that
+  domain; after that, never. Under `broken` the page shows the violation;
+  under `drain` and `epoch` it stops the run as a model bug, and random
+  programs are run against it.
+
 ## Time
 
 Ticks, not nanoseconds: L1 lookup, LLC lookup, snoop, and memory each take a
@@ -151,18 +209,15 @@ Taken from Verboce, for the same reasons:
 1. **Caches and coherence.** Everything above. Done when every behaviour in
    "What a reader should be able to see" has an example program, and the
    tests check that every load returns the value of the latest store.
-2. **Translation.** A CPU MMU with a TLB and walk cache; an SMMU in front of
-   the DMA engines with a Stream Table, Context Descriptors and an Event
-   Queue; page tables that live in the model's own memory, so a walk is
-   ordinary reads through the caches above. Invalidation commands, and the
-   walk-versus-invalidate race from chipdv.io's MMU series, with the
-   broken, drain and epoch behaviours to choose between.
+2. **Translation.** Everything in "Translation" above. Candidates for a
+   later round: the Stream Table and Context Descriptors with their caches
+   and CMD_CFGI, a command queue that lives in memory, leaf-only
+   invalidates, stage-2 translation, and ATS.
 3. **RDMA-shaped masters.** A DMA engine driven the way an RNIC drives
    one: a stream of incoming writes landing in a CPU's buffer, and the
    choice of keeping them in the LLC or not.
 
-Stages 2 and 3 get their own design pass before they start, against
-the Arm architecture and SMMUv3 specification for stage 2.
+Stage 3 gets its own design pass before it starts.
 
 ## What it leaves out
 
@@ -175,3 +230,7 @@ the Arm architecture and SMMUv3 specification for stage 2.
 - Partial-line DMA writes, which need a read-modify-write at the LLC. A
   candidate once stage 1 is done.
 - Any vendor's actual latencies or sizes.
+- For translation: ASIDs and VMIDs, block mappings (a 2M block could not
+  point inside 256K of memory), hardware updates of the access and dirty
+  flags, and the kernel's own mapping of the tables, so a remap stores to
+  its entry by physical address.

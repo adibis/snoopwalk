@@ -27,21 +27,36 @@ export const STATEMENTS = [
     { form: "filter on|off", add: "filter off", says: "With the snoop filter off, every request snoops every other L1.", initial: (c) => (c.filter ? "on" : "off") },
     { form: "inclusive on|off", add: "inclusive off", says: "Whether the LLC keeps a copy of every line the L1s hold, and pulls theirs when it evicts its own.", initial: (c) => (c.inclusive ? "on" : "off") },
     { form: "dma_writes llc|memory", add: "dma_writes llc", says: "Where a DMA write leaves its line.", initial: (c) => (c.dma_allocate ? "llc" : "memory") },
-    { form: "latency PART T", add: "latency memory 40", says: "Ticks for l1, hop (to or from the LLC), llc, snoop or memory.", initial: (c) => Object.entries(c.latency).map(([k, v]) => `${k} ${v}`).join(", ") },
+    { form: "latency PART T", add: "latency memory 40", says: "Ticks for l1, hop (to or from the LLC), llc, snoop, memory, tlb (a TLB lookup) or fill (from a walk's last read to its TLB fill).", initial: (c) => Object.entries(c.latency).map(([k, v]) => `${k} ${v}`).join(", ") },
+  ]],
+  ["Translation", "With translate on, CPUs and DMA engines use virtual addresses. Each CPU's MMU and the DMA engines' shared SMMU translate them by walking page tables in memory: 4K pages, four levels, the Arm layout.", [
+    { form: "translate on|off", add: "translate on", says: "Whether addresses are virtual.", initial: (c) => (c.translate ? "on" : "off") },
+    { form: "map VA PA [ro]", add: "map 0x400000 0x8000", says: "Map the 4K virtual page VA to the physical page PA, before the run. ro makes it read-only. The SMMU uses these tables too, unless the program gives it its own with iomap." },
+    { form: "iomap VA PA [ro]", add: "iomap 0x400000 0x9000", says: "A map in the SMMU's own tables, for the DMA engines alone." },
+    { form: "bypass dmaN", add: "bypass dma0", says: "The DMA engine's addresses are physical: its stream bypasses the SMMU." },
+    { form: "tlb N", add: "tlb 2", says: "Entries in each TLB, 0 to 16.", initial: (c) => String(c.tlb) },
+    { form: "walk_cache N", add: "walk_cache 0", says: "Entries in each walk cache, which keeps table entries above the last level, 0 to 16.", initial: (c) => String(c.walk_cache) },
+    { form: "walk_race P", add: "walk_race epoch", says: "What stops a walk an invalidate overtook from filling the TLB after it: broken (nothing), drain or epoch.", initial: (c) => c.walk_race },
+    { form: "cpu0 remap VA PA [ro]", add: "cpu0 remap 0x400000 0x9000", says: "Store a new page entry for VA, as the kernel would: an ordinary store, through the CPU's L1. The TLBs keep the old translation until an invalidate reaches them." },
+    { form: "cpu0 unmap VA", add: "cpu0 unmap 0x400000", says: "Store an entry that is not valid." },
+    { form: "cpu0 tlbi VA", add: "cpu0 tlbi 0x400000", says: "Invalidate VA in every CPU's TLB and walk cache, and wait for it: TLBI VAE1IS and DSB. The SMMU is not told." },
+    { form: "cpu0 smmu_tlbi VA", add: "cpu0 smmu_tlbi 0x400000", says: "Invalidate VA in the SMMU, and wait for it: CMD_TLBI_NH_VA and CMD_SYNC." },
   ]],
 ];
 
-export const WRITING = "One statement a line. # starts a comment. A number may be hexadecimal after 0x, and a size may end in K. Memory is 256K, so addresses go up to 0x3FFFF. It starts with every word holding its own address, so a load shows where its data came from.";
+export const WRITING = "One statement a line. # starts a comment. A number may be hexadecimal after 0x, and a size may end in K. Memory is 256K, so physical addresses go up to 0x3FFFF. It starts with every word holding its own address, so a load shows where its data came from. With translate on, the page tables take pages at the top of memory, from 0x3F000 down.";
 
-const SETTINGS = new Set(STATEMENTS.at(-1)[2].map((s) => s.add.split(" ")[0]));
-const words = (line) => line.split("#")[0].trim().split(/\s+/).filter(Boolean);
 const isMaster = (word) => /^(cpu|dma)[0-7]$/.test(word ?? "");
+const SETTINGS = new Set(STATEMENTS.flatMap(([, , list]) => list.map((s) => s.add.split(" ")[0])).filter((word) => !isMaster(word)));
+// Settings a program may give more than once.
+const MANY = new Set(["map", "iomap", "bypass"]);
+const words = (line) => line.split("#")[0].trim().split(/\s+/).filter(Boolean);
 
 /** The kinds of statement a program uses, sorted: only words the language
     knows, so whatever else a reader types never leaves the page. */
 export function verbs(source) {
   return [...new Set(source.split("\n").map(words).map(([first, second]) => (isMaster(first) ? `${first.slice(0, 3)} ${second ?? ""}`.trim() : first))
-    .filter((verb) => SETTINGS.has(verb) || /^(cpu|dma) (load|store|read|write|wait)$/.test(verb)))].sort();
+    .filter((verb) => SETTINGS.has(verb) || /^(cpu|dma) (load|store|read|write|wait|remap|unmap|tlbi|smmu_tlbi)$/.test(verb)))].sort();
 }
 
 /** Adds a statement where it belongs: a setting replaces one already given or
@@ -51,7 +66,7 @@ export function addStatement(source, statement) {
   const lines = source.trim() === "" ? [] : source.split("\n");
   const [verb] = words(statement);
   if (SETTINGS.has(verb)) {
-    const given = lines.findIndex((line) => words(line)[0] === verb && (verb !== "latency" || words(line)[1] === words(statement)[1]));
+    const given = MANY.has(verb) ? -1 : lines.findIndex((line) => words(line)[0] === verb && (verb !== "latency" || words(line)[1] === words(statement)[1]));
     if (given >= 0) {
       lines[given] = statement;
       return { text: lines.join("\n"), line: given };

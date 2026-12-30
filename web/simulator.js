@@ -19,6 +19,8 @@ const HOLD_MS = 700;
 const SETTLE_MS = 2000;
 const MOST_PROGRAMS = 20;
 const names = Object.keys(PANELS);
+// The steps the Translation tab is about.
+const TRANSLATING = new Set(["tlb_hit", "tlb_miss", "walk_cache_hit", "walk_read", "walk_step", "tlb_fill", "fault", "walk_dropped", "drain_waits", "invalidate", "invalidate_done"]);
 const title = (name) => PANELS[name].name ?? name;
 
 /**
@@ -101,7 +103,8 @@ export async function mount(root, { base, start, onChoose, links = [], home, onE
   const caption = el("p", { class: "sw-caption", "aria-live": "polite" });
   const stage = new Stage({ onBlock: (id) => {
     tell("sw_block", { block: id.replace(/\d+$/, "") }, `block ${id}`);
-    if (id.startsWith("l1")) pin("L1", Number(id.slice(2)));
+    if (id.startsWith("mmu") || id === "smmu") pin("Translation");
+    else if (id.startsWith("l1")) pin("L1", Number(id.slice(2)));
     else if (id === "llc") pin("LLC");
     else if (id === "filter" || id === "mem") pin("Line");
     else if (id.startsWith("m")) pin("Counters");
@@ -277,7 +280,8 @@ export async function mount(root, { base, start, onChoose, links = [], home, onE
     const s = states[at];
     if (at === 0 || at === states.length - 1) { panel = "About"; return; }
     const first = s.notes[0];
-    if (["l1_hit", "l1_miss", "l1_victim", "fill"].includes(first.kind)) { panel = "L1"; cpu = first.master; }
+    if (TRANSLATING.has(first.kind) || first.desc != null || first.level != null) panel = "Translation";
+    else if (["l1_hit", "l1_miss", "l1_victim", "fill"].includes(first.kind) && first.level == null) { panel = "L1"; cpu = first.master; }
     else if (["llc_hit", "llc_miss", "llc_victim", "way_waits"].includes(first.kind)) panel = "LLC";
     else panel = "Line";
     if (first.target != null && panel === "Line") cpu = first.target;
@@ -377,10 +381,13 @@ export async function mount(root, { base, start, onChoose, links = [], home, onE
       if (["l1_hit", "l1_miss", "l1_victim", "fill", "back_invalidate", "snoop"].includes(n.kind)) touched.add("L1");
       if (n.kind.startsWith("llc") || n.kind === "write_back_arrived" || n.kind === "memory_read" || n.kind === "llc_write") touched.add("LLC");
       if (["snoop", "back_invalidate", "upgrade_lost", "write_back_stale", "waits", "memory_write"].includes(n.kind)) touched.add("Line");
+      if (TRANSLATING.has(n.kind) || n.desc != null) touched.add("Translation");
     }
+    if (PANELS[panel].translate && !after.config.translate) panel = "About";
     names.forEach((name, i) => {
-      tabs[i].className = `${touched.has(name) ? "sw-news" : ""}${touched.has(name) && after.notes.some((n) => n.wrong) ? " sw-fault" : ""}`;
+      tabs[i].className = `${touched.has(name) ? "sw-news" : ""}${touched.has(name) && after.notes.some((n) => n.wrong || n.stale) ? " sw-fault" : ""}`;
       tabs[i].setAttribute("aria-pressed", String(name === panel));
+      tabs[i].hidden = Boolean(PANELS[name].translate) && !after.config.translate;
     });
     cpuChoice.hidden = !PANELS[panel].perCpu;
     refill(cpuChoice, ...[...Array(cpus).keys()].map((c) => el("button", { type: "button", "data-key": `cpu ${c}`, "aria-pressed": String(c === cpu), onclick: () => pin("L1", c) }, cpuName(c))));

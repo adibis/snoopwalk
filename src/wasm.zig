@@ -8,7 +8,7 @@ const snoopwalk = @import("snoopwalk");
 
 /// Raised whenever a call or the JSON changes shape, so that a page and a
 /// module from different releases can tell.
-const interface_version = 2;
+const interface_version = 3;
 
 const program_capacity = 64 * 1024;
 
