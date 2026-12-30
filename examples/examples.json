@@ -1,6 +1,7 @@
 [
   {
     "name": "One cache",
+    "blurb": "How an address picks a set, and which line a full set gives up.",
     "examples": [
       {
         "file": "address",
@@ -16,6 +17,7 @@
   },
   {
     "name": "Keeping copies in step",
+    "blurb": "Two or more L1s holding one line: snoops, upgrades, the races between them, and what a snoop filter spares.",
     "examples": [
       {
         "file": "sharing",
@@ -58,6 +60,7 @@
   },
   {
     "name": "DMA engines",
+    "blurb": "Masters with no cache of their own, reading and writing lines the CPUs may hold.",
     "examples": [
       {
         "file": "dma-read",
@@ -81,6 +84,7 @@
   },
   {
     "name": "A shared LLC",
+    "blurb": "What one master's traffic does to another's lines when they share a cache.",
     "examples": [
       {
         "file": "inclusion",
@@ -95,6 +99,7 @@
   },
   {
     "name": "Protocols",
+    "blurb": "The same programs under MSI, MOESI and MESIF, and a system with no shared cache.",
     "examples": [
       {
         "file": "msi",
