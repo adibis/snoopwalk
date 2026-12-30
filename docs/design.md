@@ -87,6 +87,13 @@ that one program can be run under each and the runs compared:
 | MOESI | M O E S I | A snooped Modified line becomes Owned: dirty and shared. The Owned copy answers reads with its data and is written back only when it leaves, so the LLC's copy can be out of date. |
 | MESIF | M E S I F | A read that finds other holders gets Forward, and the copy that answered drops to Shared. The Forward copy answers reads with its data, so a line the LLC has dropped comes from a neighbour, not memory. |
 
+`llc none` leaves the shared cache out. The home still orders requests for
+each line and the snoop filter still tracks copies, but no data is kept:
+reads that no L1 answers go to memory, and dirty data an L1 gives up is
+written to memory. That is where MOESI's Owned state pays, and the page's
+first tab runs every program under all four protocols so the difference
+shows in numbers.
+
 The snoop filter records which copy answers for a line (any state but
 Shared), as a directory records an owner, and sends a read only to that
 copy; Shared copies are clean and are not snooped by a read. Data a snoop
@@ -165,6 +172,6 @@ the Arm architecture and SMMUv3 specification for stage 2.
   there are no barriers to get wrong, because there is nothing to reorder.
 - Multiple LLC slices, a mesh, and directory caches smaller than the LLC.
   One home for every line keeps the ordering point visible.
-- Partial-line DMA writes, which need a read-modify-write at the LLC; and
-  the MOESI Owned state. Both are candidates once stage 1 is done.
+- Partial-line DMA writes, which need a read-modify-write at the LLC. A
+  candidate once stage 1 is done.
 - Any vendor's actual latencies or sizes.

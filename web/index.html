@@ -27,7 +27,10 @@
     // A page with analytics passes events on; this one sends nothing unless
     // the page that serves it has loaded gtag.
     onEvent: (name, details) => window.gtag?.("event", name, details),
-  }).catch((error) => { root.textContent = `The simulator did not start: ${error.message}.`; });
+  }).catch((error) => {
+    root.textContent = `The simulator did not start: ${error.message}.`;
+    window.gtag?.("event", "sw_error", { reason: String(error.message).slice(0, 100) });
+  });
 </script>
 </body>
 </html>

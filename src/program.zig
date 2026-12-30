@@ -61,7 +61,8 @@ pub const Program = struct {
         if (c.masters() > system.max_masters) return "there are at most 8 masters, CPUs and DMA engines together";
         if (geometryProblem(c.l1Geometry())) |m| return m;
         if (geometryProblem(c.llcGeometry())) |m| return m;
-        if (c.llc.bytes < c.l1.bytes) return "the LLC is smaller than an L1";
+        if (c.shared_llc and c.llc.bytes < c.l1.bytes) return "the LLC is smaller than an L1";
+        if (!c.shared_llc and c.dma_allocate) return "with llc none there is no LLC for DMA writes: use dma_writes memory";
         return null;
     }
 
@@ -77,7 +78,11 @@ pub const Program = struct {
             c.dmas = n;
         } else if (eql(word, "line")) {
             c.line = words.size() orelse return "line takes a size in bytes: 16, 32, 64 or 128";
+        } else if (eql(word, "llc") and eql(words.peek() orelse "", "none")) {
+            _ = words.next();
+            c.shared_llc = false;
         } else if (eql(word, "l1") or eql(word, "llc")) {
+            if (eql(word, "llc")) c.shared_llc = true;
             const target = if (eql(word, "l1")) &c.l1 else &c.llc;
             target.bytes = words.size() orelse return "a cache takes a size, such as 4K";
             if (!eql(words.next() orelse "", "ways")) return "the size is followed by ways and a count, such as ways 4";

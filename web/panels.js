@@ -3,7 +3,7 @@
 // The state behind the drawing, one structure at a time.
 
 import { el } from "./elements.js";
-import { cpuName, dirty, hex, holders, LETTERS, list, plural, POLICIES, shape, STATES } from "./words.js";
+import { cpuName, dirty, hex, holders, LETTERS, list, plural, POLICIES, PROTOCOLS, shape, STATES, STATUSES } from "./words.js";
 
 const empty = (text) => el("p", { class: "sw-empty" }, text);
 const heading = (title, hint) => el("h4", {}, title, hint && el("span", {}, hint));
@@ -29,10 +29,10 @@ export function results(states) {
     "snoops": t.snoops,
     "snoops that found nothing": t.snoops_empty,
     "snoops the filter spared": t.snoops_skipped,
-    "snoops that sent data straight to the requester": t.forwards,
+    "data sent from L1 to L1": t.forwards,
     "back-invalidations": t.back_invalidations,
-    "LLC hits": t.llc_hits,
-    "LLC misses": t.llc_misses,
+    "LLC hits": end.config.shared_llc ? t.llc_hits : 0,
+    "LLC misses": end.config.shared_llc ? t.llc_misses : 0,
     "memory reads": t.memory_reads,
     "memory writes": t.memory_writes,
     "waits at the LLC": sum("waits"),
@@ -41,14 +41,32 @@ export function results(states) {
   };
 }
 
-function about({ note, links = [], states, original, onTry, onUndo, onDifference }) {
+/** The same program under each protocol: what each costs, side by side. */
+function protocols(runs, current, onProtocol) {
+  if (runs.length === 0) return null;
+  // Fewer is better for ticks, upgrades and memory traffic, so the least is
+  // marked; more snoops can mean an L1 answered in place of memory.
+  const rows = [["ends at tick", "ticks", true], ["upgrades", "upgrades", true], ["memory reads", "memory reads", true], ["memory writes", "memory writes", true], ["snoops", "snoops", false], ["data sent from L1 to L1", "L1 to L1", false]];
+  const best = (name) => Math.min(...runs.filter((r) => r.status === "done").map((r) => r.results[name]));
+  return [heading("Under each protocol", "the same program"),
+    el("table", { class: "sw-compare" },
+      el("thead", {}, el("tr", {}, el("th", {}), runs.map((r) => el("th", {}, r.protocol === current
+        ? el("b", { "aria-current": "true" }, PROTOCOLS[r.protocol])
+        : el("button", { type: "button", "data-key": `protocol ${r.protocol}`, title: `Run this program under ${PROTOCOLS[r.protocol]}`, onclick: () => onProtocol(r.protocol) }, PROTOCOLS[r.protocol]))))),
+      el("tbody", {}, rows.map(([name, short, least]) => el("tr", {}, el("th", {}, short), runs.map((r) => el("td", { class: least && r.status === "done" && r.results[name] === best(name) && runs.some((o) => o.results[name] !== r.results[name]) ? "sw-best" : "" }, r.status === "done" ? String(r.results[name]) : STATUSES[r.status])))))),
+  ];
+}
+
+function about({ note, links = [], states, original, onTry, onUndo, onDifference, compare = [], onProtocol }) {
   const now = results(states);
   const was = original ?? now;
   const always = ["ends at tick", "L1 misses"];
   const rows = Object.keys(now).filter((name) => always.includes(name) || now[name] !== 0 || was[name] !== 0);
   return [el("div", { class: "sw-columns sw-about" },
     note && column("What to watch", null, el("p", {}, note.watch)),
-    note && column("Try this", null, note.try.map((t, i) => el("div", { class: "sw-try" }, el("button", { type: "button", "data-key": `try ${i}`, "aria-label": `Apply: ${t.say}`, onclick: () => onTry(t) }, "Apply"), el("p", {}, t.say)))),
+    el("div", { class: "sw-column" },
+      note && [heading("Try this"), note.try.map((t, i) => el("div", { class: "sw-try" }, el("button", { type: "button", "data-key": `try ${i}`, "aria-label": `Apply: ${t.say}`, onclick: () => onTry(t) }, "Apply"), el("p", {}, t.say)))],
+      protocols(compare, states.at(-1).config.protocol, onProtocol)),
     column("The whole run", original ? "as written → as changed" : null,
       rows.map((name) => row(name, now[name], was[name])),
       !original && links.length > 0 && [heading("Read more"), el("ul", { class: "sw-links" }, links.map(({ title, href }) => el("li", {}, el("a", { href }, title))))],
@@ -74,8 +92,9 @@ function line({ before, after }) {
   // An LLC copy that differs from the latest is either behind an Owned L1
   // copy, under MOESI, or a way just taken whose data is still to come.
   const llcSays = (l, s) => {
+    if (!s.config.shared_llc) return "none in this run";
     if (!l) return "no copy";
-    const behind = s.focus?.addr === a && l.data !== s.focus.latest;
+    const behind = l.behind;
     const owned = [...Array(c.cpus).keys()].some((i) => dirty(copyIn(s, i)?.state));
     return `${behind ? (owned ? `${l.dirty ? "dirty" : "clean"}, out of date` : "waiting for its data") : l.dirty ? "dirty" : "clean"}, set ${l.set} way ${l.way}`;
   };
@@ -89,7 +108,7 @@ function line({ before, after }) {
     column("At the LLC", null,
       row("LLC", llcSays(inLlc, after), llcSays(wasLlc, before)),
       row("snoop filter", c.filter ? list(holders(focus.sharers, c.cpus)) || "no L1" : "off"),
-      row("memory", focus.memory === focus.latest ? "up to date" : "out of date", undefined, false)),
+      row("memory", focus.memory === focus.latest ? "up to date" : "older than a cached copy", undefined, false)),
     column("The latest data", null,
       row("is in", where),
       row("first word", word(focus.latest)),
@@ -117,7 +136,7 @@ function address({ after }) {
         el("span", { class: "sw-offset" }, el("b", {}, bits(offset, s.offset_bits)), el("small", {}, `offset ${offset}, ${s.offset_bits} bits`))));
   };
   const c = after.config;
-  return [heading(`${hex(a)}, as each cache cuts it`, `${c.line}-byte lines`), split("Each L1", c.l1), split("The LLC", c.llc),
+  return [heading(`${hex(a)}, as each cache cuts it`, `${c.line}-byte lines`), split("Each L1", c.l1), c.shared_llc && split("The LLC", c.llc),
     el("p", { class: "sw-hint" }, "Two addresses with the same set bits compete for that set's ways, however far apart they are.")];
 }
 
@@ -134,7 +153,7 @@ function grid(lines, s, touched, cell, rows) {
       el("tbody", {}, shown.slice(0, rows).map((set) => el("tr", { class: set === touched ? "sw-touched" : "" },
         el("th", {}, String(set)),
         [...Array(s.ways).keys()].map((w) => cell(lines.find((l) => l.set === set && l.way === w))))))),
-    el("p", { class: "sw-hint" }, `${plural(used.size - (lines.some((l) => l.set === touched) || touched === null ? 0 : 1), "set")} of ${s.sets} in use. ${POLICIES[s.policy]}: the number is the line's place in use order, 0 the oldest; next marks the way a miss in a full set would take.`),
+    el("p", { class: "sw-hint" }, `${plural(used.size - (lines.some((l) => l.set === touched) || touched === null ? 0 : 1), "set")} of ${s.sets} in use. ${POLICIES[s.policy]}: age is the line's place in use order, 0 the oldest; next out marks the way a miss in a full set would take.`),
   ];
 }
 
@@ -142,7 +161,7 @@ function l1({ after, h, rows }) {
   const s = after.config.l1;
   const note = after.notes.find((n) => (n.master === h && n.set != null && ["l1_hit", "l1_miss", "l1_victim", "fill"].includes(n.kind)) || (n.target === h && n.kind !== "waits"));
   const touched = note ? (note.addr >> s.offset_bits) & (s.sets - 1) : null;
-  const cell = (l) => el("td", { class: l ? `sw-${l.state}` : "sw-invalid" }, l ? [el("b", {}, LETTERS[l.state]), ` ${hex(l.addr)} `, el("small", {}, `${l.age}${l.next ? " next" : ""}`)] : "");
+  const cell = (l) => el("td", { class: l ? `sw-${l.state}` : "sw-invalid" }, l ? [el("b", {}, LETTERS[l.state]), ` ${hex(l.addr)} `, el("small", {}, `age ${l.age}${l.next ? ", next out" : ""}`)] : "");
   return [heading(`L1 of ${cpuName(h)}`, shape(s)), grid(after.l1s[h], s, touched, cell, rows)];
 }
 
@@ -151,8 +170,9 @@ function llc({ after, rows }) {
   const c = after.config;
   const note = after.notes.find((n) => n.kind.startsWith("llc") || n.kind === "accepted");
   const touched = note ? (note.addr >> s.offset_bits) & (s.sets - 1) : null;
-  const cell = (l) => el("td", { class: l ? (l.dirty ? "sw-dirty" : "sw-clean") : "sw-invalid" }, l ? [`${hex(l.addr)} `, el("small", {}, `${l.dirty ? "dirty " : ""}${holders(l.sharers, c.cpus).map((n) => n.slice(3)).join("")} ${l.age}${l.next ? " next" : ""}`)] : "");
-  return [heading("Shared LLC", `${shape(s)}, ${c.inclusive ? "inclusive" : "not inclusive"}; digits after an address are the CPUs whose L1 holds it`), grid(after.llc, s, touched, cell, rows)];
+  const cell = (l) => el("td", { class: l ? (l.dirty ? "sw-dirty" : "sw-clean") : "sw-invalid" }, l ? [`${hex(l.addr)} `, el("small", {}, [l.dirty && "dirty", list(holders(l.sharers, c.cpus)) || (c.cpus > 0 && "no L1"), `age ${l.age}`, l.next && "next out"].filter(Boolean).join(", "))] : "");
+  if (!c.shared_llc) return [empty("This run has no shared cache: llc none. The home orders requests and the snoop filter tracks copies, but no line is kept.")];
+  return [heading("Shared LLC", `${shape(s)}, ${c.inclusive ? "inclusive" : "not inclusive"}; after each line, the L1s that hold it`), grid(after.llc, s, touched, cell, rows)];
 }
 
 function counters({ before, after }) {

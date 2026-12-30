@@ -71,6 +71,10 @@ pub const Config = struct {
     inclusive: bool = true,
     /// Whether a DMA write leaves its line in the LLC or sends it to memory.
     dma_allocate: bool = false,
+    /// With no shared cache, the home only orders requests and tracks
+    /// copies; data comes from an L1 or from memory, and dirty data given up
+    /// goes to memory.
+    shared_llc: bool = true,
     latency: Latency = .{},
 
     pub fn masters(c: Config) u32 {
@@ -191,6 +195,8 @@ pub const Master = struct {
     /// miss the store.
     want: [max_line]u8 = undefined,
     wanted: bool = false,
+    /// A snoop's dirty data went to memory, to be told after the snoop.
+    spilled: bool = false,
     counters: Counters = .{},
 };
 
@@ -530,7 +536,7 @@ pub const System = struct {
             s.totals.memory_writes += 1;
             s.note(.{ .kind = .memory_write, .master = m, .addr = line });
         }
-        if (s.config.inclusive) {
+        if (s.config.inclusive and s.config.shared_llc) {
             const bits = s.sharerBits(line);
             for (0..s.config.cpus) |c| {
                 const cpu: u8 = @intCast(c);
@@ -586,7 +592,7 @@ pub const System = struct {
             }
             s.note(.{ .kind = .llc_hit, .master = m, .addr = line, .set = slot.set, .way = slot.way, .dirty = s.llc.state(slot).dirty });
         } else {
-            const allocates = switch (mm.request) {
+            const allocates = s.config.shared_llc and switch (mm.request) {
                 .read_shared, .read_unique => true,
                 .dma_write => s.config.dma_allocate,
                 else => false,
@@ -690,6 +696,10 @@ pub const System = struct {
             s.totals.snoops_empty += 1;
         }
         s.note(.{ .kind = .snoop, .master = m, .target = cpu, .addr = line, .snoop = mm.snoop, .from = from, .to = to, .dirty = data != null and from.dirty(), .forwarded = forwarded, .found = found });
+        if (mm.spilled) {
+            mm.spilled = false;
+            s.note(.{ .kind = .memory_write, .master = m, .addr = line });
+        }
         if (mm.snoops != 0) {
             mm.due = s.now + s.config.latency.snoop;
             return;
@@ -702,6 +712,14 @@ pub const System = struct {
         const line = s.lineOf(mm.addr);
         @memcpy(mm.want[0..s.config.line], s.latest[line..][0..s.config.line]);
         mm.wanted = true;
+    }
+
+    /// Dirty data with no LLC way to go to, written to memory.
+    fn spill(s: *System, m: u8, d: []const u8) void {
+        const line = s.lineOf(s.masters[m].addr);
+        @memcpy(s.memory[line..][0..s.config.line], d);
+        s.totals.memory_writes += 1;
+        s.masters[m].spilled = true;
     }
 
     /// What a snoop leaves of a copy, under the protocol in use.
@@ -735,14 +753,19 @@ pub const System = struct {
             if (from.dirty()) if (mm.llc_slot) |slot| {
                 @memcpy(s.llc.bytes(slot), d);
                 s.llc.setState(slot, .{ .present = true, .dirty = true });
-            };
+            } else s.spill(m, d);
             return false;
         }
         @memcpy(mm.data[0..n], d);
         mm.have_data = true;
         // A DMA read leaves every copy as it was, the LLC's too.
         if (mm.request == .dma_read) return true;
-        const slot = mm.llc_slot orelse return true;
+        const slot = mm.llc_slot orelse {
+            // No LLC way to keep dirty data in: if the copy that gave it
+            // stops answering for the line, memory must take it.
+            if (from.dirty() and to != .owned) s.spill(m, d);
+            return true;
+        };
         if (from.dirty() and to != .owned) {
             // The dirty data is now the LLC's to keep.
             @memcpy(s.llc.bytes(slot), d);
@@ -910,7 +933,7 @@ pub const System = struct {
                 const bit = @as(u8, 1) << @intCast(c);
                 if (s.sharers[line / n] & bit == 0) return "an L1 holds a line the snoop filter does not know of";
                 if (!std.mem.eql(u8, l1.data[i * n ..][0..n], s.latest[line..][0..n])) return "an L1 holds a stale copy";
-                if (s.config.inclusive and s.llc.find(line) == null) return "an inclusive LLC lacks a line an L1 holds";
+                if (s.config.inclusive and s.config.shared_llc and s.llc.find(line) == null) return "an inclusive LLC lacks a line an L1 holds";
                 const allowed = switch (s.config.protocol) {
                     .msi => st == .shared or st == .modified,
                     .mesi => st != .owned and st != .forward,

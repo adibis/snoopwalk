@@ -10,7 +10,7 @@ import { Engine } from "../web/engine.js";
 import { addStatement, change, STATEMENTS, verbs } from "../web/language.js";
 import { PANELS, results } from "../web/panels.js";
 import { walkOf } from "../web/stage.js";
-import { sentence } from "../web/words.js";
+import { PROTOCOLS, sentence } from "../web/words.js";
 
 // The panels build elements. Nothing here looks at them.
 const node = () => ({ append() {}, setAttribute() {}, addEventListener() {}, dataset: {} });
@@ -35,8 +35,9 @@ const CLAIMS = {
   "dma-read": [(s) => kinds(s, "snoop").every((n) => n.from === "modified" && n.to === "modified") && kinds(s, "snoop").length === 2, (s) => kinds(s, "snoop").every((n) => n.from === "exclusive") && kinds(s, "snoop").length === 2],
   "dma-write": [(s) => kinds(s, "llc_miss").some((n) => n.master === 1 && n.addr === 0x3000), (s) => !kinds(s, "llc_miss").some((n) => n.master === 1 && n.addr === 0x3000)],
   msi: [(s) => results(s).upgrades === 3 && results(s)["L1 hits"] === 0, (s) => results(s).upgrades === 0 && results(s)["L1 hits"] === 3],
-  moesi: [(s) => results(s)["snoops that sent data straight to the requester"] === 2 && kinds(s, "snoop").some((n) => n.from === "modified" && n.to === "owned"), (s) => results(s)["snoops that sent data straight to the requester"] === 0 && kinds(s, "snoop").some((n) => n.from === "modified" && n.to === "shared")],
+  moesi: [(s) => results(s)["data sent from L1 to L1"] === 2 && kinds(s, "snoop").some((n) => n.from === "modified" && n.to === "owned"), (s) => results(s)["data sent from L1 to L1"] === 0 && kinds(s, "snoop").some((n) => n.from === "modified" && n.to === "shared")],
   mesif: [(s) => results(s)["memory reads"] === 2 && kinds(s, "fill").some((n) => n.master === 2 && n.to === "forward"), (s) => results(s)["memory reads"] === 3],
+  "no-llc": [(s) => results(s)["memory writes"] === 0 && results(s)["memory reads"] === 1 && results(s)["LLC misses"] === 0, (s) => results(s)["memory writes"] === 1 && results(s)["memory reads"] === 2],
   inclusion: [(s) => results(s)["back-invalidations"] === 2 && lastLookup(s, 0) === "l1_miss", (s) => results(s)["back-invalidations"] === 0 && lastLookup(s, 0) === "l1_hit"],
 };
 
@@ -59,6 +60,13 @@ function check(name, source, claim) {
       void tab;
     }
   }
+  // The first tab's protocol table, as the page builds it.
+  const runs = Object.keys(PROTOCOLS).map((protocol) => {
+    const ran = engine.record(addStatement(source, `protocol ${protocol}`).text);
+    assert.equal(ran.at(-1).status, "done", `${name} under ${protocol}: ${ran.at(-1).message}`);
+    return { protocol, status: "done", results: results(ran) };
+  });
+  PANELS.About.draw({ note: null, states, before: states[0], after: states.at(-1), compare: runs, onProtocol: () => {} });
   if (claim) assert.ok(claim(states), `${name} does not do what its words say`);
   return states;
 }

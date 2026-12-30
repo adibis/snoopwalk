@@ -19,7 +19,7 @@ const START = [
 ];
 const TRY = [
   ["Count the snoops", "In Four CPUs, one line, apply filter off and compare the snoops in the first tab."],
-  ["Make two addresses fight", "Load 0x0, 0x400 and 0x800 from one CPU with the default 1K 2-way L1. They share set 0."],
+  ["Compare the protocols", "In any example, the first tab's last column runs the program under MSI, MESI, MOESI and MESIF. Or change the protocol line yourself and watch which states appear."],
   ["Change the policy", "In Streaming evicts a neighbour, change lru to fifo or plru on the llc line."],
 ];
 

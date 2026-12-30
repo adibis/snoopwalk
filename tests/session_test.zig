@@ -131,6 +131,18 @@ test "MESIF answers a read from a neighbour when the LLC has dropped the line" {
     try expectEqual(.forward, mesif.sim.l1s[2].state(mesif.sim.l1s[2].find(0x0).?));
 }
 
+test "with no shared cache, MOESI spares the memory writes MESI makes" {
+    const program = "llc none\ncpus 3\ncpu0 store 0x100 9\ncpu1 wait 40\ncpu1 load 0x100\ncpu2 wait 80\ncpu2 load 0x100";
+    const mesi = try done(program);
+    defer std.testing.allocator.destroy(mesi);
+    const moesi = try done("protocol moesi\n" ++ program);
+    defer std.testing.allocator.destroy(moesi);
+    try expectEqual(1, mesi.sim.totals.memory_writes);
+    try expectEqual(0, moesi.sim.totals.memory_writes);
+    try expectEqual(2, mesi.sim.totals.memory_reads);
+    try expectEqual(1, moesi.sim.totals.memory_reads);
+}
+
 test "every load returns the latest store, whatever the masters do" {
     var prng = std.Random.DefaultPrng.init(1);
     const r = prng.random();
@@ -142,8 +154,9 @@ test "every load returns the latest store, whatever the masters do" {
         const line: u32 = @as(u32, 16) << r.intRangeAtMost(u5, 0, 2);
         try w.print("protocol {s}\ncpus {d}\ndmas {d}\nline {d}\n", .{ ([_][]const u8{ "msi", "mesi", "moesi", "mesif" })[r.intRangeLessThan(usize, 0, 4)], cpus, dmas, line });
         try w.print("l1 {d} ways {d} {s}\n", .{ line * 4, @as(u32, 1) << r.intRangeAtMost(u5, 0, 2), ([_][]const u8{ "lru", "fifo", "plru" })[r.intRangeLessThan(usize, 0, 3)] });
-        try w.print("llc {d} ways {d}\n", .{ line * 8, @as(u32, 1) << r.intRangeAtMost(u5, 0, 2) });
-        try w.print("filter {s}\ninclusive {s}\ndma_writes {s}\n", .{ if (r.boolean()) "on" else "off", if (r.boolean()) "on" else "off", if (r.boolean()) "llc" else "memory" });
+        const no_llc = r.intRangeLessThan(u32, 0, 4) == 0;
+        if (no_llc) try w.writeAll("llc none\n") else try w.print("llc {d} ways {d}\n", .{ line * 8, @as(u32, 1) << r.intRangeAtMost(u5, 0, 2) });
+        try w.print("filter {s}\ninclusive {s}\ndma_writes {s}\n", .{ if (r.boolean()) "on" else "off", if (r.boolean()) "on" else "off", if (!no_llc and r.boolean()) "llc" else "memory" });
         for (0..24) |_| {
             const m = r.intRangeLessThan(u32, 0, cpus + dmas);
             const addr = r.intRangeLessThan(u32, 0, 16) * line + r.intRangeLessThan(u32, 0, line / 4) * 4;

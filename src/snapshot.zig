@@ -33,7 +33,8 @@ pub fn write(session: *Session, out: *std.Io.Writer) Json.Error!void {
     try field(&j, "dmas", c.dmas);
     try field(&j, "line", c.line);
     try field(&j, "filter", c.filter);
-    try field(&j, "inclusive", c.inclusive);
+    try field(&j, "inclusive", c.inclusive and c.shared_llc);
+    try field(&j, "shared_llc", c.shared_llc);
     try field(&j, "dma_allocate", c.dma_allocate);
     try field(&j, "latency", c.latency);
     try field(&j, "memory", system.memory_bytes);
@@ -142,8 +143,10 @@ fn lines(j: *Json, s: *const system.System, comptime State: type, ca: *const cac
         // full set would take this way.
         try field(j, "age", order.rank[slot.way]);
         try field(j, "next", order.victim(ca.policy, g.ways) == slot.way);
-        try j.objectField("data");
-        try hex(j, ca.data[i * g.line ..][0..g.line]);
+        // Whether the copy is older than the latest data. The bytes
+        // themselves are sent only for the step's line, in focus: a copy of
+        // every line at every step would make a long run tens of megabytes.
+        try field(j, "behind", !std.mem.eql(u8, ca.data[i * g.line ..][0..g.line], s.latest[line..][0..g.line]));
         try j.endObject();
     }
 }

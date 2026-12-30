@@ -121,7 +121,7 @@ export class Stage {
     });
     const owners = state.masters.filter((m) => m.owns !== null).map((m) => `${m.name}'s request holds ${hex(m.owns)}`);
     const waiting = state.masters.filter((m) => m.blocked === "line").map((m) => `${m.name} waits`);
-    parts.push(box("bus", "path", BUS, "Interconnect", "Interconnect", text(BUS.x + BUS.w - 10, BUS.y + 19, PROTOCOLS[c.protocol], "sw-rest", "end"), text(BUS.x + 150, BUS.y + 19, [...owners, ...waiting].join(", ") || "no request at the LLC", "sw-value")));
+    parts.push(box("bus", "path", BUS, "Interconnect", "Interconnect", text(BUS.x + BUS.w - 10, BUS.y + 19, PROTOCOLS[c.protocol], "sw-rest", "end"), text(BUS.x + 150, BUS.y + 19, [...owners, ...waiting].join(", ") || `no request at the ${c.shared_llc ? "LLC" : "home"}`, "sw-value")));
     parts.push(arrow("bl", `M${LLC.x + LLC.w / 2} ${BUS.y + BUS.h + 4}V${LLC.y - 4}`));
     parts.push(arrow("lm", `M${LLC.x + LLC.w + 4} ${MEMORY.y + MEMORY.h / 2}H${MEMORY.x - 4}`));
     const sharers = focus === null ? null : holders(state.focus.sharers, c.cpus);
@@ -129,7 +129,7 @@ export class Stage {
       text(FILTER.x + 14, FILTER.y + 44, !c.filter ? "off: snoops every L1" : focus === null ? "which L1s hold a line" : `${hex(focus)}: ${sharers.length ? list(sharers) : "no L1"}`, "sw-value")));
     parts.push(this.llc(focus, state, box));
     const stale = focus !== null && state.focus.memory !== state.focus.latest;
-    parts.push(box("mem", "host", MEMORY, "Memory", "Memory", text(MEMORY.x + 14, MEMORY.y + 44, focus === null ? "256K" : `${hex(focus)}: ${stale ? "out of date" : "up to date"}`, stale ? "sw-value sw-stale" : "sw-value")));
+    parts.push(box("mem", "host", MEMORY, "Memory", "Memory", text(MEMORY.x + 14, MEMORY.y + 44, focus === null ? "256K" : `${hex(focus)}: ${stale ? "older than a cached copy" : "up to date"}`, "sw-value")));
 
     this.root.replaceChildren(this.root.firstChild, ...parts);
     this.root.classList.toggle("sw-still", still);
@@ -193,6 +193,9 @@ export class Stage {
 
   llc(focus, state, box) {
     const { LLC } = this.at;
+    if (!state.config.shared_llc) return box("llc", "state", LLC, "Home, no shared cache", "Home, no shared cache",
+      text(LLC.x + 14, LLC.y + 48, "takes the requests for each line in order, and keeps no data", "sw-rest"),
+      text(LLC.x + 14, LLC.y + 72, "dirty data an L1 gives up goes to memory", "sw-rest"));
     const shape = state.config.llc;
     const set = focus === null ? null : (focus >> shape.offset_bits) & (shape.sets - 1);
     const lines = state.llc.filter((l) => l.set === set);

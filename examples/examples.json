@@ -109,7 +109,7 @@
         "file": "moesi",
         "title": "MOESI: sharing a dirty line",
         "summary": "cpu0 writes a line, then two other CPUs read it.",
-        "watch": "cpu1's read finds cpu0's copy Modified. Under MOESI it becomes Owned: still dirty, now shared, and cpu0 hands the 5 to cpu1 itself. The LLC's copy stays clean and out of date (The line tab), and cpu0 answers cpu2 too. Here the shared LLC would soak up a write back anyway; without one, Owned spares a write to memory.",
+        "watch": "cpu1's read finds cpu0's copy Modified. Under MOESI it becomes Owned: still dirty, now shared, and cpu0 hands the 5 to cpu1 itself. The LLC's copy stays clean and out of date (The line tab), and cpu0 answers cpu2 too. The shared LLC would take the dirty data anyway, so the saving is small here; No shared cache shows where Owned pays.",
         "try": [
           { "say": "Use MESI. cpu0's copy drops to Shared, and its 5 goes to the LLC, which turns dirty and answers cpu2 itself.", "lines": { "protocol moesi": "protocol mesi" } }
         ]
@@ -121,6 +121,15 @@
         "watch": "Under MESIF the newest reader holds the line Forward, and the filter sends the next read to it. When cpu2 asks for 0x0, the LLC no longer has it, but cpu1's Forward copy does, so no memory read is needed.",
         "try": [
           { "say": "Use MESI. Shared copies never answer, so cpu2's load goes to memory: one more memory read, and it ends later.", "lines": { "protocol mesif": "protocol mesi" } }
+        ]
+      },
+      {
+        "file": "no-llc",
+        "title": "No shared cache",
+        "summary": "The MOESI program again, with no LLC to take dirty data.",
+        "watch": "With llc none, the home orders requests and the snoop filter tracks copies, but no line is kept. cpu0's Owned copy hands the 5 to both readers, and memory is never written. The first tab's protocol table shows MESI paying a memory write and a memory read for the same program.",
+        "try": [
+          { "say": "Use MESI. cpu1's read turns cpu0's copy Shared, so its dirty 5 is written to memory, and cpu2's read comes from memory.", "lines": { "protocol moesi": "protocol mesi" } }
         ]
       }
     ]

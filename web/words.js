@@ -69,6 +69,7 @@ export function sentence(n, state) {
     case "llc_hit":
       return `The LLC holds ${a} in ${where}${n.dirty ? ", dirty" : ""}.`;
     case "llc_miss":
+      if (!state.config.shared_llc) return `There is no shared cache. The home takes ${a} in order and knows which L1s hold it, but keeps no data.`;
       return n.way != null ? `The LLC misses on ${a} and gives it way ${n.way} of set ${n.set}.` : `The LLC misses on ${a} and keeps no copy for this request.`;
     case "way_waits":
       return `Every way of LLC set ${n.set} holds a line another request is using. ${m}'s request waits for one to finish.`;
@@ -99,8 +100,11 @@ export function sentence(n, state) {
     }
     case "memory_read":
       return `Memory returns ${a}${n.set != null ? ", and the LLC keeps a copy" : ""}.`;
-    case "memory_write":
+    case "memory_write": {
+      const r = state.masters[n.master].request;
+      if (!state.config.shared_llc && ["read_shared", "read_unique", "upgrade"].includes(r)) return `With no shared cache to keep the dirty data, it is written to memory.`;
       return `${a} is written to memory.`;
+    }
     case "llc_write":
       return `The DMA data lands in the LLC, dirty. Memory is not written.`;
     case "fill":
@@ -145,6 +149,6 @@ export const LEFT_OUT = [
   ["No memory-ordering model", "Each master's requests are in program order, so there are no barriers."],
   ["One LLC", "No slices or mesh: one home for every line, so the point that orders requests is in view."],
   ["An exact filter", "The filter knows every line, so it never evicts. Real filters are smaller."],
-  ["No Owned state", "MOESI's Owned state, and partial-line DMA writes, are left for later."],
+  ["Whole-line DMA writes", "A DMA write covers whole lines. Partial lines, which need a read-modify-write at the LLC, are left for later."],
   ["Made-up latencies", "Ticks for each part, set by the program. No real part's numbers."],
 ];

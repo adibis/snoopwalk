@@ -10,7 +10,7 @@ import { guide } from "./guide.js";
 import { addStatement, change, verbs } from "./language.js";
 import { PANELS, results } from "./panels.js";
 import { Stage } from "./stage.js";
-import { cpuName, isKey, sentence } from "./words.js";
+import { cpuName, isKey, PROTOCOLS, sentence } from "./words.js";
 
 const TEMPOS = { Slow: 1.8, Normal: 1, Fast: 0.4 };
 const HOLD_MS = 700;
@@ -28,6 +28,8 @@ const title = (name) => PANELS[name].name ?? name;
  * @param onChoose called with a file chosen from the menu, in place of opening it here
  * @param links further reading for that example, as { title, href }
  * @param home address of a page that lists the examples
+ * The address's #step=N opens the example at step N, and follows the reader
+ * while the program is the example as written, so a step can be shared.
  * @param onEvent called with a name and details when a reader does something
  *   worth counting, for the page to pass to its analytics; the simulator
  *   itself sends nothing anywhere
@@ -67,7 +69,11 @@ export async function mount(root, { base, start, onChoose, links = [], home, onE
     if (text === original.source || programs.has(text) || programs.size >= MOST_PROGRAMS) return;
     programs.add(text);
     const lines = text.split("\n").filter((line) => line.split("#")[0].trim()).length;
-    tell("sw_custom_run", { status: states.at(-1)?.status ?? "invalid", statements: verbs(text).join(","), lines, how: changedBy }, null);
+    // Masters' statements and settings go in two fields, each well under
+    // the 100 characters an analytics field keeps.
+    const used = verbs(text);
+    const end = states.at(-1);
+    tell("sw_custom_run", { status: end?.status ?? "invalid", statements: used.filter((v) => v.includes(" ")).join(","), settings: used.filter((v) => !v.includes(" ")).join(","), protocol: end?.config.protocol, lines, how: changedBy }, null);
   };
 
   const off = (button, yes) => button.setAttribute("aria-disabled", String(yes));
@@ -80,14 +86,14 @@ export async function mount(root, { base, start, onChoose, links = [], home, onE
     onChoose(file);
   } }, groups.map((group) => el("optgroup", { label: group.name }, group.examples.map((example) => el("option", { value: example.file }, example.title)))));
   const backButton = button("Back", "One step back (left arrow)", move(() => { stop(); go(at - 1); }));
-  const stepButton = button("Step", "One step forward (right arrow)", move(() => { tell("sw_play", { how: "step" }); stop(); go(at + 1, true); }), "sw-strong");
-  const jumpButton = button("Jump", "On to the next snoop, eviction or race", move(() => { tell("sw_play", { how: "jump" }); stop(); go(next(), true); }));
-  const runButton = button("Run", "Play the steps", move(() => (running ? stop() : (tell("sw_play", { how: "run" }), run()))));
+  const stepButton = button("Step", "One step forward (right arrow)", move(() => { tell("sw_play", { how: "step" }, "play step"); stop(); go(at + 1, true); }), "sw-strong");
+  const jumpButton = button("Jump", "On to the next snoop, eviction or race", move(() => { tell("sw_play", { how: "jump" }, "play jump"); stop(); go(next(), true); }));
+  const runButton = button("Run", "Play the steps", move(() => (running ? stop() : (tell("sw_play", { how: "run" }, "play run"), run()))));
   const marks = el("div", { class: "sw-marks", "aria-hidden": "true" });
-  const slider = el("input", { type: "range", min: 0, step: 1, "aria-label": "Position in the run", oninput: () => { tell("sw_play", { how: "slider" }); const to = Number(slider.value); stop(); go(to); } });
-  const count = el("output", { class: "sw-count" });
+  const slider = el("input", { type: "range", min: 0, step: 1, "aria-label": "Position in the run", oninput: () => { tell("sw_play", { how: "slider" }, "play slider"); const to = Number(slider.value); stop(); go(to); } });
+  const count = el("output", { class: "sw-count", title: "The step, and the tick it happens at; in brackets, the ticks since the step before" });
   const help = guide(engine.record("")[0].config, add);
-  const more = el("details", { class: "sw-more" }, el("summary", { title: "Speed" }, "View"), el("div", {},
+  const more = el("details", { class: "sw-more" }, el("summary", { title: "How fast Run plays" }, "Speed"), el("div", {},
     el("label", {}, "Speed", el("select", { onchange: (e) => { tempo = TEMPOS[e.target.value]; } }, Object.keys(TEMPOS).map((name) => el("option", { selected: name === "Normal" }, name))))));
   const ask = (tab) => { stop(); more.open = false; tell("sw_guide", { tab }, `guide ${tab}`); help.open(tab); };
   const guideButton = button("Guide", "How to use this, every statement, and what the picture means (question mark)", () => ask("start"));
@@ -129,7 +135,18 @@ export async function mount(root, { base, start, onChoose, links = [], home, onE
   });
   document.addEventListener("pointerdown", (e) => { if (!more.contains(e.target)) more.open = false; });
 
-  async function choose(file) {
+  const STEP = /^#step=(\d+)$/;
+  /** The step the address asks for, if any. */
+  const linked = () => Number(STEP.exec(location.hash)?.[1] ?? NaN);
+  /** Keeps #step in the address in line with the picture; any other anchor
+      the host page uses is left alone. */
+  function mark() {
+    if (location.hash && !STEP.test(location.hash)) return;
+    const want = at > 0 && editor.value === original.source ? `#step=${at}` : "";
+    if (want !== location.hash) history.replaceState(history.state, "", want || location.pathname + location.search);
+  }
+
+  async function choose(file, step = NaN) {
     const response = await fetch(new URL(`examples/${file}.sw`, base));
     if (!response.ok) { problem.textContent = "That example could not be downloaded."; return; }
     editor.value = (await response.text()).trimEnd();
@@ -137,7 +154,8 @@ export async function mount(root, { base, start, onChoose, links = [], home, onE
     original = { source: editor.value };
     editor.scrollTop = 0;
     load();
-    tell("sw_open");
+    if (step > 0) go(step);
+    tell("sw_open", { via: step > 0 ? "link" : "page" });
   }
 
   let typing;
@@ -190,6 +208,10 @@ export async function mount(root, { base, start, onChoose, links = [], home, onE
     const steps = states.length - 1;
     marks.replaceChildren(...states.slice(1).map((s, i) => (keys.includes(i + 1) || steps <= 40) && el("i", { class: `${s.notes.some((n) => n.wrong) ? "sw-fault" : ""}${keys.includes(i + 1) ? " sw-key" : ""}`, style: `left:${((i + 1) / steps) * 100}%` })).filter(Boolean));
     if (editor.value === original.source) Object.assign(original, { results: results(states), texts: states.map((s) => s.notes.map((n) => n.kind).join()) });
+    // A run the model's own check stopped is a bug in Snoopwalk, worth
+    // hearing about from readers' programs too.
+    const end = states.at(-1);
+    if (end.status === "broken") tell("sw_broken", { message: end.message.slice(0, 100), custom: editor.value !== original.source }, `broken ${end.message}`);
     clearTimeout(settling);
     if (onEvent) settling = setTimeout(tellProgram, SETTLE_MS);
     at = -1;
@@ -212,6 +234,7 @@ export async function mount(root, { base, start, onChoose, links = [], home, onE
       tell("sw_finish", { changed, status: states[at].status }, `finish ${changed}`);
     }
     if (fresh && !pinned) follow();
+    mark();
     renderCaption();
     renderControls();
     renderProgram(states[at]);
@@ -320,6 +343,29 @@ export async function mount(root, { base, start, onChoose, links = [], home, onE
     gutter.style.transform = `translateY(${-editor.scrollTop}px)`;
   }
 
+  /** The program run under each protocol, for the first tab; worked out
+      only when that tab is drawn, and once per program text. */
+  let compared = { text: null, runs: [] };
+  function compare() {
+    const text = editor.value;
+    if (compared.text !== text) {
+      const runs = states.at(-1).status === "invalid" ? [] : Object.keys(PROTOCOLS).map((protocol) => {
+        const ran = engine.record(addStatement(text, `protocol ${protocol}`).text);
+        return { protocol, status: ran.at(-1).status, results: results(ran) };
+      });
+      compared = { text, runs };
+    }
+    return compared.runs;
+  }
+
+  /** Switches the program to another protocol, from the comparison. */
+  function useProtocol(protocol) {
+    tell("sw_compare", { protocol }, `compare ${protocol}`);
+    replace(addStatement(editor.value, `protocol ${protocol}`).text);
+    changedBy = "compare";
+    load();
+  }
+
   function renderState() {
     const after = states[at];
     const before = states[Math.max(0, at - 1)];
@@ -346,9 +392,10 @@ export async function mount(root, { base, start, onChoose, links = [], home, onE
     refill(body, ...PANELS[panel].draw({
       note, links: note?.file === start ? links : [], original: changed ? original.results : null, onTry: attempt, onUndo: () => attempt(null), onDifference: first > 0 ? () => { stop(); go(first); } : null,
       states, before, after, h: cpu, rows: Math.max(4, Math.floor(room / 24)),
+      compare: panel === "About" ? compare() : [], onProtocol: useProtocol,
     }).flat(2).filter(Boolean));
   }
 
   chooser.value = start;
-  await choose(start);
+  await choose(start, linked());
 }
