@@ -42,6 +42,7 @@ const KEY = [
   ["A line in the LLC", [
     [way("sw-dirty", ""), "Dirty: newer than memory."],
     [way("sw-clean", ""), "Clean."],
+    [svg("g", {}, [0, 1, 2, 3].map((n) => svg("rect", { x: 30 + n * 6, y: 8, width: 4, height: 20, class: `sw-dot ${n === 1 ? "sw-dirty" : n === 2 ? "sw-invalid" : "sw-clean"}` }))), "Below the set in view, every set of the LLC: a column each, a mark a way. The framed column is the set this step is about."],
   ]],
 ];
 

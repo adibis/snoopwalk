@@ -6,7 +6,7 @@
 // through, in order, and leaves one block solid.
 
 import { pressable, svg } from "./elements.js";
-import { hex, holders, LETTERS, list, value } from "./words.js";
+import { hex, holders, LETTERS, list, plural, value } from "./words.js";
 
 const WIDTH = 1416;
 const STAGE_MS = 200;
@@ -22,7 +22,7 @@ function layout(ways) {
   const L1 = { y: 100, h: 32 + rows * ROW + 24 };
   const BUS = { x: 20, y: L1.y + L1.h + 36, w: WIDTH - 40, h: 28 };
   const y = BUS.y + BUS.h + 34;
-  return { L1, BUS, FILTER: { x: 120, y, w: 250, h: 66 }, LLC: { x: 390, y, w: 620, h: 66 }, MEMORY: { x: 1060, y, w: 300, h: 66 }, height: y + 76 };
+  return { L1, BUS, FILTER: { x: 120, y, w: 250, h: 66 }, LLC: { x: 390, y, w: 620, h: 112 }, MEMORY: { x: 1060, y, w: 300, h: 66 }, height: y + 122 };
 }
 
 const text = (x, y, content, className, anchor = "start") => svg("text", { x, y, class: className, "text-anchor": anchor }, content);
@@ -123,7 +123,7 @@ export class Stage {
     const waiting = state.masters.filter((m) => m.blocked === "line").map((m) => `${m.name} waits`);
     parts.push(box("bus", "path", BUS, "Interconnect", "Interconnect", text(BUS.x + 150, BUS.y + 19, [...owners, ...waiting].join(", ") || "no request at the LLC", "sw-value")));
     parts.push(arrow("bl", `M${LLC.x + LLC.w / 2} ${BUS.y + BUS.h + 4}V${LLC.y - 4}`));
-    parts.push(arrow("lm", `M${LLC.x + LLC.w + 4} ${LLC.y + LLC.h / 2}H${MEMORY.x - 4}`));
+    parts.push(arrow("lm", `M${LLC.x + LLC.w + 4} ${MEMORY.y + MEMORY.h / 2}H${MEMORY.x - 4}`));
     const sharers = focus === null ? null : holders(state.focus.sharers, c.cpus);
     parts.push(box("filter", "state", FILTER, "Snoop filter", "Snoop filter",
       text(FILTER.x + 14, FILTER.y + 44, !c.filter ? "off: snoops every L1" : focus === null ? "which L1s hold a line" : `${hex(focus)}: ${sharers.length ? list(sharers) : "no L1"}`, "sw-value")));
@@ -205,8 +205,25 @@ export class Stage {
         line && cell >= 48 && text(x + (cell - 3) / 2, LLC.y + 48, hex(line.addr), "sw-letter", "middle"));
     });
     const c = state.config;
-    return box("llc", "state", LLC, "Shared LLC", "Shared LLC",
+    // Every set at once, a column of ways each, so that lines outside the
+    // step's set stay in view.
+    const top = LLC.y + 70;
+    const room = LLC.w - 150;
+    const map = shape.sets <= room / 4
+      ? (() => {
+        const w = Math.min(16, room / shape.sets);
+        const h = 30 / shape.ways;
+        return [text(LLC.x + 14, top + 20, `all ${shape.sets} sets`, "sw-rest"),
+          [...Array(shape.sets).keys()].map((n) => svg("g", { class: `sw-set-column${n === set ? " sw-focus-set" : ""}` },
+            n === set && svg("rect", { x: LLC.x + 136 + n * w - 1.5, y: top - 1.5, width: w + 0.5, height: 33, class: "sw-set-frame" }),
+            [...Array(shape.ways).keys()].map((way) => {
+              const line = state.llc.find((l) => l.set === n && l.way === way);
+              return svg("rect", { x: LLC.x + 136 + n * w, y: top + way * h, width: w - 2, height: Math.max(1, h - 1), class: `sw-dot ${line ? (line.dirty ? "sw-dirty" : "sw-clean") : "sw-invalid"}` });
+            })))];
+      })()
+      : text(LLC.x + 14, top + 20, `${plural(state.llc.length, "line")} held across its ${shape.sets} sets`, "sw-rest");
+    return box("llc", "state", LLC, "Shared LLC", "Shared LLC", map,
       text(LLC.x + LLC.w - 10, LLC.y + 20, `${shape.bytes / 1024}K ${shape.ways}-way, ${c.inclusive ? "inclusive" : "not inclusive"}`, "sw-rest", "end"),
-      set === null ? text(LLC.x + 14, LLC.y + 48, "the point every request for a line passes", "sw-rest") : [cells, text(LLC.x + LLC.w - 10, LLC.y + 48, `set ${set}`, "sw-rest", "end")]);
+      set === null ? text(LLC.x + 14, LLC.y + 48, "the point every request for a line passes", "sw-rest") : [cells, text(LLC.x + LLC.w - 10, LLC.y + 48, `set ${set}, this step's`, "sw-rest", "end")]);
   }
 }

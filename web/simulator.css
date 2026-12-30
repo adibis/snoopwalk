@@ -149,6 +149,13 @@
 .sw-tip-rest { fill: var(--edge); }
 .sw-tip-lit { fill: var(--path); }
 .sw svg .sw-stale { fill: var(--state); font-weight: 700; }
+.sw-dot.sw-invalid { fill: var(--line); }
+.sw-dot.sw-clean { fill: var(--edge); }
+.sw-dot.sw-dirty { fill: var(--state); }
+.sw-set-frame { fill: none; stroke: var(--ink); stroke-width: 1.5; }
+.sw-still .sw-peak .sw-dot.sw-invalid { fill: var(--on); opacity: 0.35; }
+.sw-still .sw-peak .sw-dot.sw-clean { fill: var(--on); }
+.sw-still .sw-peak .sw-set-frame { stroke: var(--on); }
 .sw svg .sw-hit { fill: var(--path); font-weight: 700; }
 .sw svg .sw-miss { fill: var(--state); font-weight: 700; }
 .sw .sw-block.sw-held { --hue: var(--state); --tint: var(--state-tint); }
