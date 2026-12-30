@@ -1,0 +1,148 @@
+# Snoopwalk design
+
+Snoopwalk is a step-by-step model of an SoC memory system: several masters
+sharing one last-level cache, the coherence protocol that keeps their copies
+in step, and, later, the address translation in front of it. It is the
+companion to [chipdv.io](https://chipdv.io), the way Verboce is to rnic.io.
+The name is the two things it shows: a cache being snooped, and a page table
+being walked.
+
+This file says what the model contains and why. The README says how to run
+it; `docs/language.md` will be the reference for programs.
+
+## What a reader should be able to see
+
+Every choice below serves one of these. A feature that makes none of them
+visible is out.
+
+1. Where an address lands: its tag, set and offset, for the cache sizes the
+   reader chose, and why two addresses that look far apart fight over one
+   set.
+2. What a miss costs: which structures it passes through, which other
+   masters it disturbs, and how many ticks each part takes.
+3. How the copies stay in step: every MESI state change in every cache, the
+   request that caused it and the snoops it sent.
+4. What a DMA master does to the CPUs' caches, with no cache of its own: a
+   read that has to fetch a dirty line from a CPU, a write that has to
+   remove every copy.
+5. What a shared cache does to its users: one master's traffic evicting
+   another's lines, and, with an inclusive cache, pulling them out of the
+   L1s too.
+6. Races that only exist because there is more than one master: two stores
+   to one shared line, a write-back crossing a snoop.
+
+## The system
+
+```
+ cpu0   cpu1  ...  cpu3     dma0  ...           up to 8 masters, at most 4 CPUs
+  |      |          |        |
+ L1     L1         L1        |                  one private L1 per CPU
+  |      |          |        |
+ ==================================  interconnect, point of coherence
+              shared LLC + snoop filter
+                    |
+                  memory
+```
+
+- **Masters.** 2 to 8, of which 1 to 4 are CPUs and the rest DMA engines.
+  Each master has at most one request outstanding and runs its own lines of
+  the program in order. Different masters run at the same time, so their
+  requests can race.
+- **L1.** One per CPU, a data cache only: size, ways and replacement are
+  set by the program, the line size is the system's. Write-back and
+  write-allocate, because MESI needs both.
+- **DMA engines.** No cache. A DMA read takes the current data wherever it
+  is, including from a CPU that holds the line modified, and leaves every
+  copy where it was. A DMA write of whole lines removes every cached copy;
+  whether the written line is then kept in the LLC or sent to memory is a
+  setting, because both exist in real SoCs and the difference shows on the
+  next CPU read.
+- **Shared LLC.** Size, ways and replacement set by the program. It is the
+  point of coherence: every request for a line is ordered there, and
+  requests for different lines proceed independently.
+- **Snoop filter.** The LLC records, for each line, which L1s may hold it.
+  With the filter on, a request snoops only those; with it off, every
+  request snoops every other L1. The count of snoops is the visible
+  difference.
+- **Inclusion.** Inclusive (every line in an L1 is also in the LLC) or not.
+  An inclusive LLC that evicts a line has to remove it from every L1 that
+  holds it, a back-invalidation, which is how one master's streaming evicts
+  another's working set.
+- **Memory.** Real bytes, a few tens of KB. Loads return the value the
+  latest store left, so a coherence bug would show as a wrong number.
+
+## The protocol
+
+MESI in the L1s. The requests an L1 or a DMA engine sends to the LLC are
+named by what they ask for, in hardware voice, with the AMBA CHI name each
+one corresponds to in the docs, not in the model:
+
+| Request | Sent by | When | CHI analogue |
+|---|---|---|---|
+| read shared | L1 | load miss | ReadShared |
+| read unique | L1 | store miss | ReadUnique |
+| upgrade | L1 | store to a line held Shared | CleanUnique |
+| write back | L1 | evicting a Modified line | WriteBackFull |
+| evict | L1 | evicting a clean line, so the filter stays exact | Evict |
+| DMA read | DMA | coherent read, no allocation in the requester | ReadOnce |
+| DMA write | DMA | coherent write of whole lines | WriteUnique |
+
+Snoops the LLC sends to an L1: **share** (give data if dirty, keep a Shared
+copy), **invalidate** (drop the copy, give data if dirty) and **read**
+(give data if dirty, keep the copy as it was, for a DMA read).
+
+An upgrade that loses a race, because another master's store invalidated
+the line first, arrives at the LLC from an L1 that no longer holds the line.
+The LLC answers it as a read unique. That case is one of the reasons the
+model exists, so it is shown rather than hidden.
+
+## Time
+
+Ticks, not nanoseconds: L1 lookup, LLC lookup, snoop, and memory each take a
+set number. A step is one event: a lookup, a message arriving, a state
+change. As in Verboce there is no event queue: each step works out the
+earliest thing that can happen from the current state, and going back means
+running again from the start, which is exact because nothing is random.
+Replacement is LRU, FIFO or tree pseudo-LRU; there is no random policy.
+
+## The core's rules
+
+Taken from Verboce, for the same reasons:
+
+- The core allocates nothing and uses no operating-system interface, so the
+  same code runs in the tests and in the browser.
+- Fixed upper bounds everywhere: 8 masters, 4 CPUs, caches of at most
+  64 KB, lines of 16 to 128 bytes, ways up to 16.
+- Anything the page shows that can be worked out from the state is worked
+  out in the core, so the page cannot disagree with it.
+- Every program shown to readers is run by the tests.
+
+## Stages
+
+1. **Caches and coherence.** Everything above. Done when every behaviour in
+   "What a reader should be able to see" has an example program, and the
+   tests check that every load returns the value of the latest store.
+2. **Translation.** A CPU MMU with a TLB and walk cache; an SMMU in front of
+   the DMA engines with a Stream Table, Context Descriptors and an Event
+   Queue; page tables that live in the model's own memory, so a walk is
+   ordinary reads through the caches above. Invalidation commands, and the
+   walk-versus-invalidate race from chipdv.io's MMU series, with the
+   broken, drain and epoch behaviours to choose between.
+3. **RDMA-shaped masters.** A DMA engine driven the way an RNIC drives
+   one: a stream of incoming writes landing in a CPU's buffer, and the
+   choice of keeping them in the LLC or not.
+
+Stages 2 and 3 get their own design pass before they start, against
+the Arm architecture and SMMUv3 specification for stage 2.
+
+## What it leaves out
+
+- Instruction caches, prefetchers, store buffers and out-of-order cores.
+  Every CPU here does one load or store at a time.
+- Memory-ordering models. Each master's requests are in program order;
+  there are no barriers to get wrong, because there is nothing to reorder.
+- Multiple LLC slices, a mesh, and directory caches smaller than the LLC.
+  One home for every line keeps the ordering point visible.
+- Partial-line DMA writes, which need a read-modify-write at the LLC; and
+  the MOESI Owned state. Both are candidates once stage 1 is done.
+- Any vendor's actual latencies or sizes.
