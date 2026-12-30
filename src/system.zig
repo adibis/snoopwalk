@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT
 
 //! The memory system: up to eight masters, a private L1 for each CPU, the
-//! shared LLC where every request for a line is ordered, and memory.
+//! shared LLC where every request for a line is ordered, and memory. With
+//! translation on, an MMU in front of each CPU and one SMMU in front of the
+//! DMA engines turn virtual addresses into physical ones, walking tables
+//! that live in the same memory.
 //!
 //! A step is one event at one place: an L1 lookup, a request reaching the
 //! LLC, one snoop answered, memory replying, the requester receiving its
@@ -14,11 +17,13 @@ const cache = @import("cache.zig");
 const geometry = @import("geometry.zig");
 const replacement = @import("replacement.zig");
 const trace = @import("trace.zig");
+const translation = @import("translation.zig");
 
 pub const LineState = trace.LineState;
 pub const Request = trace.Request;
 pub const Snoop = trace.Snoop;
 pub const Protocol = trace.Protocol;
+pub const Domain = translation.Domain;
 
 pub const max_masters = 8;
 pub const max_cpus = 4;
@@ -26,6 +31,9 @@ pub const memory_bytes = 256 * 1024;
 pub const max_work = 256;
 const max_memory_lines = memory_bytes / geometry.min_line;
 const max_line = geometry.max_line;
+pub const max_events = 16;
+/// The page tables are built downwards from the top page of memory.
+pub const table_top = memory_bytes - translation.page_bytes;
 
 /// What the LLC keeps of a line. Which L1s hold it is the snoop filter's.
 pub const LlcLine = struct {
@@ -51,6 +59,11 @@ pub const Latency = struct {
     /// A snoop sent and answered.
     snoop: u32 = 6,
     memory: u32 = 20,
+    /// A TLB lookup, with the walk cache's when it misses.
+    tlb: u32 = 1,
+    /// From a walk's last entry arriving to its TLB fill: the window an
+    /// invalidate can fall into.
+    fill: u32 = 1,
 };
 
 pub const CacheConfig = struct {
@@ -76,6 +89,21 @@ pub const Config = struct {
     /// goes to memory.
     shared_llc: bool = true,
     latency: Latency = .{},
+    /// Whether the program's addresses are virtual.
+    translate: bool = false,
+    maps: [translation.max_maps]translation.Map = undefined,
+    map_count: u32 = 0,
+    /// The masters, as bits, whose streams bypass the SMMU: their addresses
+    /// are physical.
+    bypass: u8 = 0,
+    /// Entries in each TLB and each walk cache.
+    tlb: u32 = 8,
+    walk_cache: u32 = 4,
+    walk_race: translation.Race = .drain,
+
+    pub fn mapped(c: *const Config) []const translation.Map {
+        return c.maps[0..c.map_count];
+    }
 
     pub fn masters(c: Config) u32 {
         return c.cpus + c.dmas;
@@ -90,7 +118,20 @@ pub const Config = struct {
     }
 };
 
-pub const Op = enum { load, store, wait, dma_read, dma_write };
+pub const Op = enum {
+    load,
+    store,
+    wait,
+    dma_read,
+    dma_write,
+    /// A store of a new page entry into the CPUs' tables.
+    remap,
+    /// An invalidate by address of every CPU's TLB and walk cache, as an
+    /// inner-shareable TLBI and a DSB.
+    tlbi,
+    /// The same for the SMMU, as CMD_TLBI_NH_VA and CMD_SYNC.
+    smmu_tlbi,
+};
 
 /// One statement for one master.
 pub const Work = struct {
@@ -98,9 +139,13 @@ pub const Work = struct {
     /// The program line, for the page to point at.
     line: u32,
     op: Op,
-    addr: u32 = 0,
-    /// Stored, or written by a DMA engine into every word.
-    value: u32 = 0,
+    /// Virtual with translation on, else physical.
+    addr: u64 = 0,
+    /// Stored, written by a DMA engine into every word, or for a remap the
+    /// new table entry.
+    value: u64 = 0,
+    /// Where a remap's entry is, in the tables.
+    target: u32 = 0,
     /// Bytes of a DMA transfer, or ticks of a wait.
     len: u32 = 0,
     repeat: u32 = 1,
@@ -120,10 +165,35 @@ pub const Phase = enum {
     memory,
     /// The answer on its way back.
     reply,
+    /// Looking up the TLB, and the walk cache if that misses.
+    translate,
+    /// A walk's last entry read, its translation on the way to the TLB.
+    fill,
+    /// An invalidate on its way to the MMUs or the SMMU.
+    invalidate,
+    /// The invalidate's completion on its way back.
+    synced,
     finished,
 };
 
-pub const Blocked = enum { no, line, way };
+pub const Blocked = enum { no, line, way, drain };
+
+/// A walk in progress: the level whose entry is being read, in which
+/// table.
+pub const Walk = struct {
+    level: translation.Level,
+    table: u32,
+    /// The count of invalidates when the walk began.
+    epoch: u32,
+};
+
+/// A fault the SMMU records for software to read.
+pub const Event = struct {
+    master: u8,
+    va: u64,
+    fault: translation.Fault,
+    level: u8,
+};
 
 /// A line pushed out of an L1, between leaving it and reaching the LLC.
 pub const Victim = struct {
@@ -145,6 +215,10 @@ pub const Counters = struct {
     back_invalidated: u32 = 0,
     waits: u32 = 0,
     done: u32 = 0,
+    tlb_hits: u32 = 0,
+    tlb_misses: u32 = 0,
+    walk_reads: u32 = 0,
+    faults: u32 = 0,
 };
 
 pub const Totals = struct {
@@ -161,6 +235,16 @@ pub const Totals = struct {
     /// Snoops whose data went straight to the requester.
     forwards: u32 = 0,
     wrong: u32 = 0,
+    tlb_hits: u32 = 0,
+    tlb_misses: u32 = 0,
+    walk_reads: u32 = 0,
+    faults: u32 = 0,
+    walks_dropped: u32 = 0,
+    /// Translations used that the tables no longer give, before software
+    /// invalidated them.
+    outdated: u32 = 0,
+    /// Translations used after their invalidate completed.
+    stale: u32 = 0,
 };
 
 pub const Master = struct {
@@ -171,8 +255,16 @@ pub const Master = struct {
     work: ?u32 = null,
     /// Repetitions, or lines of a DMA transfer, already done.
     done: u32 = 0,
-    /// The word a CPU loads or stores, or the line a DMA engine moves.
+    /// The word a CPU loads or stores, the line a DMA engine moves, or the
+    /// table entry a walk reads: always physical.
     addr: u32 = 0,
+    /// The virtual address being translated, or invalidated.
+    va: u64 = 0,
+    walk: ?Walk = null,
+    /// The page entry a walk found, until it fills the TLB.
+    entry: u64 = 0,
+    /// Counted among the invalidates a drain holds new walks back for.
+    draining: bool = false,
     request: Request = .read_shared,
     victim: ?Victim = null,
     blocked: Blocked = .no,
@@ -217,6 +309,19 @@ pub const System = struct {
     work_count: u32,
     totals: Totals,
     trace: trace.Trace,
+    tables: translation.Tables,
+    mmus: [max_cpus]translation.Mmu,
+    smmu: translation.Mmu,
+    events: [max_events]Event,
+    event_count: u32,
+    /// Invalidates run so far, in each domain.
+    epochs: [2]u32,
+    /// Invalidates waiting for a drain, in each domain.
+    held: [2]u32,
+    /// Pages whose entries a remap changed and no invalidate has reached
+    /// since, in each domain: their old translations may still be used.
+    pending: [2][max_work]u64,
+    pending_len: [2]u32,
     /// The master whose event the last step was, and its program line.
     acting: ?u8,
     acting_line: u32,
@@ -230,7 +335,19 @@ pub const System = struct {
         // its data came from.
         var at: u32 = 0;
         while (at < memory_bytes) : (at += 4) std.mem.writeInt(u32, s.memory[at..][0..4], at, .little);
+        s.tables = .{};
+        if (config.translate) {
+            // The program checked the maps, so the plan cannot fail.
+            std.debug.assert(s.tables.plan(table_top, config.mapped()) == null);
+            s.tables.write(config.mapped(), &s.memory);
+        }
         @memcpy(&s.latest, &s.memory);
+        for (&s.mmus) |*mmu| mmu.reset(config.tlb, config.walk_cache);
+        s.smmu.reset(config.tlb, config.walk_cache);
+        s.event_count = 0;
+        s.epochs = .{ 0, 0 };
+        s.held = .{ 0, 0 };
+        s.pending_len = .{ 0, 0 };
         @memset(&s.sharers, 0);
         @memcpy(s.work[0..work.len], work);
         s.work_count = @intCast(work.len);
@@ -268,6 +385,10 @@ pub const System = struct {
             .snoop => s.snoopOne(m),
             .memory => s.memoryReplies(m),
             .reply => s.replyArrives(m),
+            .translate => s.translateStep(m),
+            .fill => s.fillTlb(m),
+            .invalidate => s.invalidateArrives(m),
+            .synced => s.syncArrives(m),
             .finished => unreachable,
         }
         return true;
@@ -287,8 +408,14 @@ pub const System = struct {
         return best;
     }
 
+    /// Records a note; one made while its master walks says at which
+    /// level.
     fn note(s: *System, n: trace.Note) void {
-        s.trace.add(n);
+        var told = n;
+        if (told.level == null) if (s.masters[told.master].walk) |w| {
+            told.level = w.level;
+        };
+        s.trace.add(told);
     }
 
     // The program, statement by statement.
@@ -317,27 +444,55 @@ pub const System = struct {
     fn start(s: *System, m: u8, t: u64) void {
         const mm = &s.masters[m];
         const w = s.work[mm.work.?];
+        s.fresh(m);
+        const lat = s.config.latency;
+        switch (w.op) {
+            .tlbi, .smmu_tlbi => {
+                mm.va = w.addr;
+                mm.phase = .invalidate;
+                mm.due = t + lat.hop;
+                return;
+            },
+            // The kernel writes a table entry through a mapping of its own,
+            // left out here: the store goes straight to the entry.
+            .remap => {
+                mm.va = w.addr;
+                mm.addr = w.target;
+                mm.phase = .l1_lookup;
+                mm.due = t + lat.l1;
+                return;
+            },
+            else => {},
+        }
+        const n: u64 = s.config.line;
+        const at = if (s.isCpu(m)) w.addr + mm.done * w.stride else (w.addr & ~(n - 1)) + mm.done * n;
+        if (!s.isCpu(m)) mm.request = if (w.op == .dma_read) .dma_read else .dma_write;
+        if (s.translated(m)) {
+            mm.va = at;
+            mm.phase = .translate;
+            mm.due = t + lat.tlb;
+        } else {
+            mm.addr = @intCast(at);
+            mm.phase = if (s.isCpu(m)) .l1_lookup else .request;
+            mm.due = t + if (s.isCpu(m)) lat.l1 else lat.hop;
+        }
+    }
+
+    /// Clears what one access to the memory system leaves behind.
+    fn fresh(s: *System, m: u8) void {
+        const mm = &s.masters[m];
         mm.have_data = false;
         mm.llc_slot = null;
         mm.llc_fresh = false;
         mm.wanted = false;
         mm.snoops = 0;
-        if (s.isCpu(m)) {
-            mm.addr = w.addr + mm.done * w.stride;
-            mm.phase = .l1_lookup;
-            mm.due = t + s.config.latency.l1;
-        } else {
-            mm.addr = s.lineOf(w.addr) + mm.done * s.config.line;
-            mm.request = if (w.op == .dma_read) .dma_read else .dma_write;
-            mm.phase = .request;
-            mm.due = t + s.config.latency.hop;
-        }
     }
 
     fn lines(s: *const System, w: Work) u32 {
-        const first = s.lineOf(w.addr);
-        const last = s.lineOf(w.addr + w.len - 1);
-        return (last - first) / s.config.line + 1;
+        const n: u64 = s.config.line;
+        const first = w.addr & ~(n - 1);
+        const last = (w.addr + w.len - 1) & ~(n - 1);
+        return @intCast((last - first) / n + 1);
     }
 
     fn finish(s: *System, m: u8) void {
@@ -355,26 +510,26 @@ pub const System = struct {
 
     fn lookUp(s: *System, m: u8) void {
         const mm = &s.masters[m];
-        const w = s.work[mm.work.?];
         const l1 = &s.l1s[m];
         const g = l1.geo;
         const set = g.set(mm.addr);
+        const storing = s.cpuWrites(m);
         if (l1.find(mm.addr)) |slot| {
             const st = l1.state(slot);
-            if (w.op == .load or st.writable()) {
+            if (!storing or st.writable()) {
                 l1.use(slot);
                 mm.counters.hits += 1;
-                const to: LineState = if (w.op == .store) .modified else st;
+                const to: LineState = if (storing) .modified else st;
                 s.note(.{ .kind = .l1_hit, .master = m, .addr = mm.addr, .set = set, .way = slot.way, .from = st, .to = to });
                 l1.setState(slot, to);
-                s.complete(m, slot);
+                if (s.complete(m, slot)) |d| return s.walked(m, d);
                 return s.finish(m);
             }
             mm.request = .upgrade;
             mm.counters.upgrades += 1;
             s.note(.{ .kind = .l1_miss, .master = m, .addr = mm.addr, .set = set, .way = slot.way, .from = st, .request = .upgrade });
         } else {
-            mm.request = if (w.op == .load) .read_shared else .read_unique;
+            mm.request = if (storing) .read_unique else .read_shared;
             mm.counters.misses += 1;
             s.note(.{ .kind = .l1_miss, .master = m, .addr = mm.addr, .set = set, .from = .invalid, .request = mm.request });
             const slot = l1.place(mm.addr);
@@ -391,24 +546,46 @@ pub const System = struct {
         mm.due = s.now + s.config.latency.hop;
     }
 
+    /// Whether the CPU's access in progress writes: a store or a remap, but
+    /// never a walk's read.
+    fn cpuWrites(s: *const System, m: u8) bool {
+        const mm = s.masters[m];
+        const op = s.work[mm.work.?].op;
+        return mm.walk == null and (op == .store or op == .remap);
+    }
+
     /// The load or store itself, on a line the L1 now holds with the
-    /// permission it needs.
-    fn complete(s: *System, m: u8, slot: cache.Slot) void {
+    /// permission it needs. For a walk's read, returns the table entry.
+    fn complete(s: *System, m: u8, slot: cache.Slot) ?u64 {
         const mm = &s.masters[m];
         const w = s.work[mm.work.?];
         const l1 = &s.l1s[m];
         const at = l1.geo.offset(mm.addr);
+        if (mm.walk != null) {
+            const d = std.mem.readInt(u64, l1.bytes(slot)[at..][0..8], .little);
+            if (d != std.mem.readInt(u64, s.latest[mm.addr..][0..8], .little)) s.totals.wrong += 1;
+            return d;
+        }
+        if (w.op == .remap) {
+            std.mem.writeInt(u64, l1.bytes(slot)[at..][0..8], w.value, .little);
+            std.mem.writeInt(u64, s.latest[mm.addr..][0..8], w.value, .little);
+            s.changed(w.addr);
+            s.note(.{ .kind = .store_done, .master = m, .addr = mm.addr, .va = w.addr, .desc = w.value, .to = l1.state(slot) });
+            return null;
+        }
         const bytes = l1.bytes(slot)[at..][0..4];
         if (w.op == .store) {
-            std.mem.writeInt(u32, bytes, w.value, .little);
-            std.mem.writeInt(u32, s.latest[mm.addr..][0..4], w.value, .little);
-            s.note(.{ .kind = .store_done, .master = m, .addr = mm.addr, .value = w.value, .to = l1.state(slot) });
+            const value: u32 = @truncate(w.value);
+            std.mem.writeInt(u32, bytes, value, .little);
+            std.mem.writeInt(u32, s.latest[mm.addr..][0..4], value, .little);
+            s.note(.{ .kind = .store_done, .master = m, .addr = mm.addr, .value = value, .va = if (s.translated(m)) mm.va else null, .to = l1.state(slot) });
         } else {
             const value = std.mem.readInt(u32, bytes, .little);
             const wrong = value != std.mem.readInt(u32, s.latest[mm.addr..][0..4], .little);
             if (wrong) s.totals.wrong += 1;
-            s.note(.{ .kind = .load_done, .master = m, .addr = mm.addr, .value = value, .wrong = wrong, .to = l1.state(slot) });
+            s.note(.{ .kind = .load_done, .master = m, .addr = mm.addr, .value = value, .wrong = wrong, .va = if (s.translated(m)) mm.va else null, .to = l1.state(slot) });
         }
+        return null;
     }
 
     // At the LLC.
@@ -805,7 +982,7 @@ pub const System = struct {
     fn dmaFill(s: *System, m: u8, into: []u8) void {
         const w = s.work[s.masters[m].work.?];
         var i: usize = 0;
-        while (i < into.len) : (i += 4) std.mem.writeInt(u32, into[i..][0..4], w.value, .little);
+        while (i < into.len) : (i += 4) std.mem.writeInt(u32, into[i..][0..4], @truncate(w.value), .little);
         const line = s.lineOf(s.masters[m].addr);
         @memcpy(s.latest[line..][0..into.len], into);
     }
@@ -839,6 +1016,8 @@ pub const System = struct {
         const line = s.lineOf(mm.addr);
         const n = s.config.line;
         const bits = s.sharerBits(line);
+        // A walk's read hands its entry on to the walk, not to the program.
+        var entry: ?u64 = null;
         if (s.isCpu(m)) {
             const own = @as(u8, 1) << @intCast(m);
             const l1 = &s.l1s[m];
@@ -860,17 +1039,288 @@ pub const System = struct {
                 bits.* = if (mm.request == .read_unique) own else bits.* | own;
             }
             s.note(.{ .kind = .fill, .master = m, .addr = line, .set = slot.set, .way = slot.way, .from = from, .to = to, .request = mm.request });
-            s.complete(m, slot);
+            entry = s.complete(m, slot);
         } else if (mm.request == .dma_read) {
             const w = s.work[mm.work.?];
-            const at = if (mm.done == 0) w.addr - line else 0;
             const wrong = !std.mem.eql(u8, mm.data[0..n], mm.want[0..n]);
             if (wrong) s.totals.wrong += 1;
-            s.note(.{ .kind = .dma_read_done, .master = m, .addr = line, .value = std.mem.readInt(u32, mm.data[at & ~@as(u32, 3) ..][0..4], .little), .wrong = wrong });
+            if (mm.walk != null) {
+                entry = std.mem.readInt(u64, mm.data[mm.addr - line ..][0..8], .little);
+            } else {
+                const at: u32 = if (mm.done == 0) @intCast(w.addr & (n - 1)) else 0;
+                s.note(.{ .kind = .dma_read_done, .master = m, .addr = line, .va = if (s.translated(m)) mm.va else null, .value = std.mem.readInt(u32, mm.data[at & ~@as(u32, 3) ..][0..4], .little), .wrong = wrong });
+            }
         } else {
-            s.note(.{ .kind = .dma_write_done, .master = m, .addr = line });
+            s.note(.{ .kind = .dma_write_done, .master = m, .addr = line, .va = if (s.translated(m)) mm.va else null });
         }
         s.release(m);
+        if (entry) |d| return s.walked(m, d);
+        s.finish(m);
+    }
+
+    // Translation.
+
+    /// Whether a master's addresses are virtual.
+    fn translated(s: *const System, m: u8) bool {
+        if (!s.config.translate) return false;
+        return s.isCpu(m) or s.config.bypass & (@as(u8, 1) << @intCast(m)) == 0;
+    }
+
+    fn domainOf(s: *const System, m: u8) Domain {
+        return if (s.isCpu(m)) .cpus else .smmu;
+    }
+
+    fn mmuOf(s: *System, m: u8) *translation.Mmu {
+        return if (s.isCpu(m)) &s.mmus[m] else &s.smmu;
+    }
+
+    /// The level 0 table a domain walks: the SMMU's own if the program gave
+    /// it any, else the CPUs', shared.
+    pub fn rootOf(s: *const System, d: Domain) u32 {
+        if (d == .smmu) if (s.tables.root(true)) |r| return r;
+        return s.tables.root(false).?;
+    }
+
+    /// Whether the master's access writes memory.
+    fn writes(s: *const System, m: u8) bool {
+        const op = s.work[s.masters[m].work.?].op;
+        return op == .store or op == .dma_write;
+    }
+
+    fn translateStep(s: *System, m: u8) void {
+        const mm = &s.masters[m];
+        const d = s.domainOf(m);
+        const mmu = s.mmuOf(m);
+        if (mmu.tlb.find(mm.va)) |i| {
+            mmu.tlb.store.use(i);
+            const e = mmu.tlb.entry(i);
+            mm.counters.tlb_hits += 1;
+            s.totals.tlb_hits += 1;
+            const verdict = s.judge(d, mm.va, e.pa, e.read_only);
+            s.note(.{ .kind = .tlb_hit, .master = m, .va = mm.va, .addr = e.pa, .read_only = e.read_only, .domain = d, .outdated = verdict == .outdated, .stale = verdict == .stale });
+            if (s.writes(m) and e.read_only) return s.fault(m, .permission, 3);
+            return s.translatedTo(m, e.pa);
+        }
+        // A drain holds back new walks until its invalidate has run.
+        if (s.config.walk_race == .drain and s.held[@backingInt(d)] > 0) {
+            mm.blocked = .drain;
+            s.note(.{ .kind = .drain_waits, .master = m, .va = mm.va, .domain = d });
+            return;
+        }
+        mm.counters.tlb_misses += 1;
+        s.totals.tlb_misses += 1;
+        s.note(.{ .kind = .tlb_miss, .master = m, .va = mm.va, .domain = d });
+        var walk: Walk = .{ .level = 0, .table = s.rootOf(d), .epoch = s.epochs[@backingInt(d)] };
+        if (mmu.walks.deepest(mm.va)) |hit| {
+            s.note(.{ .kind = .walk_cache_hit, .master = m, .va = mm.va, .level = hit.level, .addr = hit.table, .domain = d });
+            walk.level = hit.level + 1;
+            walk.table = hit.table;
+        }
+        mm.walk = walk;
+        s.walkRead(m);
+    }
+
+    /// Sends a walk's read of its next entry: through the CPU's own L1, or,
+    /// for the SMMU, to the LLC as a DMA read, which snoops like any other.
+    fn walkRead(s: *System, m: u8) void {
+        const mm = &s.masters[m];
+        const walk = mm.walk.?;
+        s.fresh(m);
+        mm.addr = walk.table + translation.index(mm.va, walk.level) * translation.descriptor_bytes;
+        mm.counters.walk_reads += 1;
+        s.totals.walk_reads += 1;
+        s.note(.{ .kind = .walk_read, .master = m, .va = mm.va, .addr = mm.addr });
+        if (s.isCpu(m)) {
+            mm.phase = .l1_lookup;
+            mm.due = s.now + s.config.latency.l1;
+        } else {
+            mm.request = .dma_read;
+            mm.phase = .request;
+            mm.due = s.now + s.config.latency.hop;
+        }
+    }
+
+    /// The entry a walk read has come back: on to the next level, a TLB
+    /// fill, or a fault.
+    fn walked(s: *System, m: u8, entry: u64) void {
+        const mm = &s.masters[m];
+        const mmu = s.mmuOf(m);
+        const walk = &mm.walk.?;
+        s.note(.{ .kind = .walk_step, .master = m, .va = mm.va, .addr = mm.addr, .desc = entry });
+        if (!translation.isValid(entry)) return s.fault(m, .translation, walk.level);
+        if (walk.level < 3) {
+            mmu.walks.fill(walk.level, mm.va, translation.output(entry));
+            walk.level += 1;
+            walk.table = translation.output(entry);
+            return s.walkRead(m);
+        }
+        mm.entry = entry;
+        mm.phase = .fill;
+        mm.due = s.now + s.config.latency.fill;
+    }
+
+    fn fillTlb(s: *System, m: u8) void {
+        const mm = &s.masters[m];
+        const d = s.domainOf(m);
+        const mmu = s.mmuOf(m);
+        const walk = mm.walk.?;
+        const entry = mm.entry;
+        if (s.config.walk_race == .epoch and walk.epoch != s.epochs[@backingInt(d)]) {
+            s.totals.walks_dropped += 1;
+            s.note(.{ .kind = .walk_dropped, .master = m, .va = mm.va, .domain = d });
+            s.endWalk(m);
+            mm.phase = .translate;
+            mm.due = s.now + s.config.latency.tlb;
+            return;
+        }
+        const pa = translation.output(entry);
+        const read_only = translation.readOnly(entry);
+        _ = mmu.tlb.fill(mm.va, pa, read_only);
+        const verdict = s.judge(d, mm.va, pa, read_only);
+        s.note(.{ .kind = .tlb_fill, .master = m, .va = mm.va, .addr = pa, .read_only = read_only, .domain = d, .outdated = verdict == .outdated, .stale = verdict == .stale });
+        s.endWalk(m);
+        if (s.writes(m) and read_only) return s.fault(m, .permission, 3);
+        s.translatedTo(m, pa);
+    }
+
+    fn endWalk(s: *System, m: u8) void {
+        if (s.masters[m].walk == null) return;
+        s.masters[m].walk = null;
+        s.wakeDrains();
+    }
+
+    /// Lets everything a drain holds try again.
+    fn wakeDrains(s: *System) void {
+        for (s.masters[0..s.config.masters()]) |*w| {
+            if (w.blocked == .drain) {
+                w.blocked = .no;
+                w.due = s.now;
+            }
+        }
+    }
+
+    /// Goes on to the access itself, at the physical page found.
+    fn translatedTo(s: *System, m: u8, page: u32) void {
+        const mm = &s.masters[m];
+        s.fresh(m);
+        mm.addr = page + @as(u32, @intCast(mm.va & (translation.page_bytes - 1)));
+        if (s.isCpu(m)) {
+            mm.phase = .l1_lookup;
+            mm.due = s.now + s.config.latency.l1;
+        } else {
+            mm.request = if (s.work[mm.work.?].op == .dma_read) .dma_read else .dma_write;
+            mm.phase = .request;
+            mm.due = s.now + s.config.latency.hop;
+        }
+    }
+
+    /// Ends the statement: a CPU takes the fault and goes on with its next
+    /// statement; the SMMU records an event and aborts the transfer.
+    fn fault(s: *System, m: u8, kind: translation.Fault, level: u8) void {
+        const mm = &s.masters[m];
+        s.endWalk(m);
+        mm.counters.faults += 1;
+        s.totals.faults += 1;
+        const d = s.domainOf(m);
+        if (d == .smmu and s.event_count < max_events) {
+            s.events[s.event_count] = .{ .master = m, .va = mm.va, .fault = kind, .level = level };
+            s.event_count += 1;
+        }
+        s.note(.{ .kind = .fault, .master = m, .va = mm.va, .level = level, .fault = kind, .domain = d });
+        mm.cursor += 1;
+        s.begin(m, s.now);
+    }
+
+    /// Whether a translation agrees with the tables as they stand. One that
+    /// does not is allowed until an invalidate for its page has completed.
+    fn judge(s: *System, d: Domain, va: u64, pa: u32, read_only: bool) enum { ok, outdated, stale } {
+        const now = translation.lookup(&s.latest, s.rootOf(d), va);
+        if (now.valid and now.pa == pa and now.read_only == read_only) return .ok;
+        if (s.isPending(d, va)) {
+            s.totals.outdated += 1;
+            return .outdated;
+        }
+        s.totals.stale += 1;
+        return .stale;
+    }
+
+    /// A remap's entry is now the latest: until an invalidate reaches them,
+    /// the MMUs and the SMMU may still use the old one.
+    fn changed(s: *System, va: u64) void {
+        s.addPending(.cpus, va);
+        if (!s.tables.ownIo()) s.addPending(.smmu, va);
+    }
+
+    fn addPending(s: *System, d: Domain, va: u64) void {
+        const i = @backingInt(d);
+        if (s.isPending(d, va)) return;
+        s.pending[i][s.pending_len[i]] = translation.pageOf(va);
+        s.pending_len[i] += 1;
+    }
+
+    pub fn isPending(s: *const System, d: Domain, va: u64) bool {
+        const i = @backingInt(d);
+        for (s.pending[i][0..s.pending_len[i]]) |p| if (p == translation.pageOf(va)) return true;
+        return false;
+    }
+
+    fn clearPending(s: *System, d: Domain, va: u64) void {
+        const i = @backingInt(d);
+        const list = s.pending[i][0..s.pending_len[i]];
+        for (list, 0..) |p, k| if (p == translation.pageOf(va)) {
+            list[k] = list[list.len - 1];
+            s.pending_len[i] -= 1;
+            return;
+        };
+    }
+
+    /// Walks in progress in a domain.
+    fn walkers(s: *const System, d: Domain) u32 {
+        var n: u32 = 0;
+        for (s.masters[0..s.config.masters()], 0..) |mm, i| {
+            if (mm.walk != null and s.domainOf(@intCast(i)) == d) n += 1;
+        }
+        return n;
+    }
+
+    fn invalidateArrives(s: *System, m: u8) void {
+        const mm = &s.masters[m];
+        const d: Domain = if (s.work[mm.work.?].op == .tlbi) .cpus else .smmu;
+        const i = @backingInt(d);
+        if (s.config.walk_race == .drain) {
+            if (!mm.draining) {
+                mm.draining = true;
+                s.held[i] += 1;
+            }
+            const walking = s.walkers(d);
+            if (walking > 0) {
+                mm.blocked = .drain;
+                s.note(.{ .kind = .drain_waits, .master = m, .va = mm.va, .domain = d, .value = walking });
+                return;
+            }
+            mm.draining = false;
+            s.held[i] -= 1;
+        }
+        var removed: u32 = 0;
+        switch (d) {
+            .cpus => for (s.mmus[0..s.config.cpus]) |*mmu| {
+                removed += mmu.invalidate(mm.va);
+            },
+            .smmu => removed = s.smmu.invalidate(mm.va),
+        }
+        s.epochs[i] += 1;
+        s.clearPending(d, mm.va);
+        s.note(.{ .kind = .invalidate, .master = m, .va = mm.va, .domain = d, .value = removed });
+        // Walks the drain held back may start.
+        if (s.config.walk_race == .drain) s.wakeDrains();
+        mm.phase = .synced;
+        mm.due = s.now + s.config.latency.hop;
+    }
+
+    fn syncArrives(s: *System, m: u8) void {
+        const mm = &s.masters[m];
+        const d: Domain = if (s.work[mm.work.?].op == .tlbi) .cpus else .smmu;
+        s.note(.{ .kind = .invalidate_done, .master = m, .va = mm.va, .domain = d });
         s.finish(m);
     }
 
@@ -921,6 +1371,7 @@ pub const System = struct {
     /// program's fault.
     pub fn check(s: *const System) ?[]const u8 {
         if (s.totals.wrong > 0) return "a load returned a value that is not the latest store's";
+        if (s.totals.stale > 0 and s.config.walk_race != .broken) return "a translation was used after the invalidate that removed it had completed";
         const n = s.config.line;
         for (0..s.config.cpus) |c| {
             const l1 = &s.l1s[c];
@@ -955,6 +1406,7 @@ pub const System = struct {
         // latest data in the LLC, or in memory if the LLC lacks it.
         // Only the lines a step's notes name can have changed.
         for (s.trace.notes[0..s.trace.len]) |told| {
+            if (!told.kind.physical()) continue;
             const line = told.addr & ~(n - 1);
             if (s.dirtyAbove(line)) continue;
             const ok = if (s.llc.find(line)) |slot| std.mem.eql(u8, s.llc.read(slot), s.latest[line..][0..n]) else std.mem.eql(u8, s.memory[line..][0..n], s.latest[line..][0..n]);

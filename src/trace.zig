@@ -5,6 +5,8 @@
 //! Only the current step is kept. Stepping back runs the program again, so
 //! older notes can always be produced again.
 
+const translation = @import("translation.zig");
+
 pub const max_notes = 48;
 
 /// The state of an L1's copy of a line. MESI uses the first four; MOESI adds
@@ -101,6 +103,35 @@ pub const Kind = enum {
     dma_read_done,
     dma_write_done,
     finished,
+    /// The TLB has the page's translation.
+    tlb_hit,
+    tlb_miss,
+    /// The walk cache holds an entry part way down, so the walk starts
+    /// below the top.
+    walk_cache_hit,
+    /// A walk reads one table entry, through the caches like any read.
+    walk_read,
+    /// The entry a walk read, and what it says.
+    walk_step,
+    tlb_fill,
+    fault,
+    /// A walk an invalidate overtook, thrown away to be done again.
+    walk_dropped,
+    /// An invalidate waiting for walks in flight, or a walk waiting for an
+    /// invalidate to run.
+    drain_waits,
+    /// An invalidate reaching the MMUs or the SMMU and removing entries.
+    invalidate,
+    /// The answer that the invalidate is complete: DSB, or CMD_SYNC.
+    invalidate_done,
+
+    /// Whether the note's address is a physical line the step touched.
+    pub fn physical(k: Kind) bool {
+        return switch (k) {
+            .tlb_hit, .tlb_miss, .walk_cache_hit, .tlb_fill, .fault, .walk_dropped, .drain_waits, .invalidate, .invalidate_done => false,
+            else => true,
+        };
+    }
 };
 
 /// Where a snoop found the line.
@@ -128,6 +159,21 @@ pub const Note = struct {
     value: ?u32 = null,
     /// A load whose value is not that of the latest store: a model bug.
     wrong: bool = false,
+    /// The virtual address being translated.
+    va: ?u64 = null,
+    /// The table level a walk is at.
+    level: ?u8 = null,
+    /// A table entry, as read or written.
+    desc: ?u64 = null,
+    fault: ?translation.Fault = null,
+    domain: ?translation.Domain = null,
+    read_only: bool = false,
+    /// A translation the tables no longer give, used before software has
+    /// invalidated it: what the hardware is allowed to do.
+    outdated: bool = false,
+    /// A translation used after the invalidate that removed it had
+    /// completed: the bug the walk race setting is about.
+    stale: bool = false,
 };
 
 pub const Trace = struct {
